@@ -167,25 +167,27 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
+      # the subject of a private commit has no place in this public log
       - name: Scripts - 13Z0/13Z0
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/13Z0
-          ref: ${{ needs.plan.outputs.code }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: code
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ needs.plan.outputs.code }}
+        run: |
+          git init -q code
+          git -C code fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
+          git -C code checkout -q FETCH_HEAD
 
+      # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
+      # the subject of a private commit has no place in this public log
       - name: Data - 13Z0/upstream-issues
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/upstream-issues
-          ref: ${{ needs.plan.outputs.data }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: data
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ needs.plan.outputs.data }}
+        run: |
+          git init -q data
+          git -C data fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/upstream-issues.git" "$AT"
+          git -C data checkout -q FETCH_HEAD
 
       # The step stops before the job does, so what was read is packed and handed over even when something outruns
       # the mirror's own limit: mirror_minutes holds every list between its pages (a list left so goes on in the next
@@ -253,25 +255,27 @@ jobs:
     # up to 30 minutes (fetch_issues.py).
     timeout-minutes: 180
     steps:
+      # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
+      # the subject of a private commit has no place in this public log
       - name: Scripts - 13Z0/13Z0
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/13Z0
-          ref: ${{ needs.plan.outputs.code }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: code
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ needs.plan.outputs.code }}
+        run: |
+          git init -q code
+          git -C code fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
+          git -C code checkout -q FETCH_HEAD
 
+      # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
+      # the subject of a private commit has no place in this public log
       - name: Data - 13Z0/upstream-issues
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/upstream-issues
-          ref: ${{ needs.plan.outputs.data }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: data
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ needs.plan.outputs.data }}
+        run: |
+          git init -q data
+          git -C data fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/upstream-issues.git" "$AT"
+          git -C data checkout -q FETCH_HEAD
 
       - name: Snapshot
         id: run
@@ -329,15 +333,16 @@ jobs:
           path: self
           fetch-depth: 1
 
+      # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
+      # the subject of a private commit has no place in this public log
       - name: Scripts - 13Z0/13Z0
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/13Z0
-          ref: ${{ needs.plan.outputs.code }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: code
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ needs.plan.outputs.code }}
+        run: |
+          git init -q code
+          git -C code fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
+          git -C code checkout -q FETCH_HEAD
 
       - name: Data - 13Z0/upstream-issues
         uses: actions/checkout@v7
