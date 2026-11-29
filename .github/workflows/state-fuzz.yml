@@ -91,15 +91,17 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "system $system, session $N, stride $stride, random $random, commit $sha"
 
+      # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
+      # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml
+      # does since 5d9c867; this workflow used actions/checkout until 29.11.2026).
       - name: Scripts - 13Z0/13Z0
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/13Z0
-          ref: ${{ env.SHA }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: code
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          AT: ${{ env.SHA }}
+        run: |
+          git init -q code
+          git -C code fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
+          git -C code checkout -q FETCH_HEAD
 
       # the session: the n-th name of the list state_fuzz.sh has for the system (a list longer than the matrix would
       # leave sessions out, a shorter one ends the job here: both say so)

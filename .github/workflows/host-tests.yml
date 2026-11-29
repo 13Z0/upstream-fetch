@@ -104,15 +104,18 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "words asked: $(echo $only | wc -w), mode $mode, commit $sha"
 
+      # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
+      # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml
+      # does since 5d9c867; this workflow and state-fuzz.yml used actions/checkout until 29.11.2026, and every run
+      # of theirs showed one). The whole history of that commit and no other ref: a test takes the files of an old
+      # commit by git archive, and a fetch of every branch would name the branches.
       - name: Scripts - 13Z0/13Z0
-        uses: actions/checkout@v7
-        with:
-          repository: 13Z0/13Z0
-          ref: ${{ env.HT_SHA }}
-          token: ${{ secrets.SYNC_TOKEN }}
-          path: code
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          git init -q code
+          git -C code fetch -q --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$HT_SHA"
+          git -C code checkout -q FETCH_HEAD
 
       - name: Tools
         run: |
@@ -136,6 +139,13 @@ jobs:
             echo "toolchain: came"
           else
             echo "::warning::the ARM toolchain did not come ($(grep -c . "$RUNNER_TEMP/fetch.log") lines of errors): the M33 tests are skipped"
+          fi
+          # qpdf of the same release, for the test of the project's signature: host_tests.sh asks fetch.sh for it
+          # with no token and finds it here
+          if sh code/tools/toolchains/fetch.sh qpdf "$RUNNER_TEMP/work/tools" > /dev/null 2>> "$RUNNER_TEMP/fetch.log"; then
+            echo "qpdf: came"
+          else
+            echo "::warning::qpdf did not come: the test that needs it fails or is skipped"
           fi
 
       # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
