@@ -46,7 +46,7 @@ on:
         options: [auto, incremental, full, verify]
         default: auto
       mirror_minutes:
-        description: "Mirror: minutes a part may take; what it does not reach, the next run reads"
+        description: "Mirror: minutes a part may take; what it does not reach, the next run reads from the place reached"
         type: string
         default: "300"
       parts:
@@ -184,8 +184,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # The step stops before the job does, so what was read is packed and handed over even when an upstream's lists
-      # outrun the mirror's own limit (mirror_minutes bounds new upstreams and the pages of GraphQL, not a REST list).
+      # The step stops before the job does, so what was read is packed and handed over even when something outruns
+      # the mirror's own limit: mirror_minutes holds every list between its pages (a list left so goes on in the next
+      # run from the page it reached - 13Z0/13Z0 3d76923), not the git of an upstream nor a page that hangs.
       - name: Mirror
         id: run
         timeout-minutes: 330
