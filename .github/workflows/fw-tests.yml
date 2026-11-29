@@ -85,14 +85,15 @@ jobs:
           echo "tests asked: $(echo $tests | wc -w), commit $sha"
 
       # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
-      # the subject of a private commit has no place in this public log
+      # the subject of a private commit has no place in this public log; the history since 28.10.2026 21:34, as
+      # every clone of the tests (13Z0/13Z0 docs/rules.md, «Клон 13Z0/13Z0», «Глубина»: variants.py check, gb-same)
       - name: Scripts - 13Z0/13Z0
         env:
           T: ${{ secrets.SYNC_TOKEN }}
           AT: ${{ env.SHA }}
         run: |
           git init -q code
-          git -C code fetch -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
+          git -C code fetch -q --shallow-since='2026-10-28 21:34 +0100' --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$AT"
           git -C code checkout -q FETCH_HEAD
 
       # ENV_TESTS: the lock's Ubuntu packages come only for the tests that name them (tools/env/setup.sh)
