@@ -61,6 +61,8 @@ jobs:
       # The inputs come from the event, not from the text of the workflow: a value written into a step's env or
       # script is printed in this public log before any mask; masked here, they are *** wherever they show later.
       # The branch is checked out by its commit, so the log of the checkout names no branch.
+      # The names kept in the job's environment start with HT_: every later step has them, the tests too, and a test
+      # script of 13Z0/13Z0 that reads ONLY from its environment took this workflow's "all" for its own filter.
       - name: Inputs and SYNC_TOKEN
         env:
           T: ${{ secrets.SYNC_TOKEN }}
@@ -94,11 +96,11 @@ jobs:
             exit 1
           fi
           {
-            echo "ONLY=$only"
-            echo "MODE=$mode"
-            echo "BRANCH=$branch"
-            echo "SHA=$sha"
-            echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+            echo "HT_ONLY=$only"
+            echo "HT_MODE=$mode"
+            echo "HT_BRANCH=$branch"
+            echo "HT_SHA=$sha"
+            echo "HT_DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
           echo "words asked: $(echo $only | wc -w), mode $mode, commit $sha"
 
@@ -106,7 +108,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: 13Z0/13Z0
-          ref: ${{ env.SHA }}
+          ref: ${{ env.HT_SHA }}
           token: ${{ secrets.SYNC_TOKEN }}
           path: code
           fetch-depth: 1
@@ -143,14 +145,14 @@ jobs:
       - name: Tests
         id: run
         env:
-          ARCH: ${{ matrix.arch }}
+          HT_ARCH: ${{ matrix.arch }}
         run: |
-          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out/$ARCH" JOBS="$(nproc)" TESTS_ONLY="$ONLY"
-          [ "$ONLY" != all ] || TESTS_ONLY=
-          [ "$MODE" != full ] || export TEST_TIMEOUT=19800
+          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out/$HT_ARCH" JOBS="$(nproc)" TESTS_ONLY="$HT_ONLY"
+          [ "$HT_ONLY" != all ] || TESTS_ONLY=
+          [ "$HT_MODE" != full ] || export TEST_TIMEOUT=19800
           mkdir -p "$OUT"
           code=0
-          sh code/tools/local/host_tests.sh system "$MODE" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          sh code/tools/local/host_tests.sh system "$HT_MODE" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
           log=$WORK/runs/test_all.log
           lines=
           [ ! -s "$log" ] || lines=$(awk '
@@ -165,29 +167,29 @@ jobs:
           hash=$(sha256sum < "$OUT/lines.txt" | cut -c1-16)
           {
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "only: $ONLY, mode: $MODE, branch: $BRANCH"
-            echo "arch: $ARCH, $(uname -m), $(nproc) CPUs"
+            echo "only: $HT_ONLY, mode: $HT_MODE, branch: $HT_BRANCH"
+            echo "arch: $HT_ARCH, $(uname -m), $(nproc) CPUs"
           } >> "$OUT/env.txt"
           line="tests $n: ok $ok, failed $((n - ok - skipped)), skipped $skipped; lines $hash"
           echo "$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
-          echo "$ARCH=$hash" >> "$GITHUB_OUTPUT"
+          echo "$HT_ARCH=$hash" >> "$GITHUB_OUTPUT"
           [ "$code" = 0 ] && [ -s "$log" ] && [ "$ok" -gt 0 ] && [ "$((n - ok - skipped))" = 0 ]
 
       # Text only, as local-host-tests.yml of 13Z0/13Z0 checks it: a file with a NUL byte, a firmware image, a ROM-like
       # or media extension stops the commit; a text over 4 MB is cut to its last 2000 lines. The token is on the
       # runner only from here on, after the tests ran.
       - name: Details - 13Z0/runs
-        if: always() && env.SHA != ''
+        if: always() && env.HT_SHA != ''
         env:
           T: ${{ secrets.SYNC_TOKEN }}
-          ARCH: ${{ matrix.arch }}
+          HT_ARCH: ${{ matrix.arch }}
         run: |
-          src=$RUNNER_TEMP/out/$ARCH
+          src=$RUNNER_TEMP/out/$HT_ARCH
           mkdir -p "$src"
           [ ! -s "$RUNNER_TEMP/run.log" ] || tail -n 400 "$RUNNER_TEMP/run.log" > "$src/run-tail.log"
           [ ! -s "$RUNNER_TEMP/fetch.log" ] || tail -n 50 "$RUNNER_TEMP/fetch.log" > "$src/toolchain.log"
-          [ -e "$src/env.txt" ] || printf '13Z0: %s\nrun: %s\nno tests ran\n' "${SHA:0:7}" \
+          [ -e "$src/env.txt" ] || printf '13Z0: %s\nrun: %s\nno tests ran\n' "${HT_SHA:0:7}" \
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$src/env.txt"
           bin=$(find "$src" -type f -exec grep -laP '\x00' {} +) || true
           ext=$(find "$src" -type f \( -iname '*.elf' -o -iname '*.uf2' -o -iname '*.bin' -o -iname '*.hex' \
@@ -205,13 +207,13 @@ jobs:
             exit 1
           fi
           cd "$RUNNER_TEMP/runs"
-          dest=host-tests-free/$DAY-$GITHUB_RUN_ID/$ARCH
+          dest=host-tests-free/$HT_DAY-$GITHUB_RUN_ID/$HT_ARCH
           for _ in 1 2 3 4 5 6 7 8; do
             mkdir -p "$(dirname "$dest")"
             rm -rf "$dest"
             cp -R "$src" "$dest"
             git add -A "$dest"
-            printf '%s\n\n%s\n' "Host tests: run $GITHUB_RUN_ID, $ARCH" \
+            printf '%s\n\n%s\n' "Host tests: run $GITHUB_RUN_ID, $HT_ARCH" \
               "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
             git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
             if git push -q origin HEAD:master 2> /dev/null; then
