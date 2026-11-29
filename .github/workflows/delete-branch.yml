@@ -1,0 +1,92 @@
+# Deleting a task branch wip/* of the private 13Z0/13Z0 after its task is accepted - the job of 13Z0/13Z0's own
+# delete-branch.yml (task 280 there), on the standard runner of this public repository while no job of 13Z0/13Z0
+# starts on a GitHub runner (the spending limit, since 21.11.2026; task 400). A cloud session cannot delete a branch
+# on origin itself: `git push origin --delete` breaks on its proxy, `gh api -X DELETE .../git/refs/...` is 403.
+# Only names wip/... (the regular expression below and `git check-ref-format`); master and everything else - refused.
+# The head of the branch (SHA) goes to the run's summary and a notice, with the command that brings it back.
+# No actions (uses:): gh and git of the runner only; SYNC_TOKEN - its Contents write on 13Z0/13Z0.
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat (dry_run=true - check the name and
+# show the head only):
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/delete-branch.yml/dispatches -f ref=master -f 'inputs[branch]=wip/<task>'
+name: Delete a branch of 13Z0/13Z0
+run-name: delete-branch ${{ inputs.branch }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "A branch of 13Z0/13Z0 - wip/... only"
+        required: true
+        type: string
+      dry_run:
+        description: "Only check the name and show the head, delete nothing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delete-branch-${{ inputs.branch }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  delete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the name and delete the branch
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          REPO: 13Z0/13Z0
+          BRANCH: ${{ inputs.branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          summary() { printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; }
+          # the name in the log and the summary without other characters: a line end in it would start a command
+          shown=$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9._/-' '?')
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+          if ! [[ "$BRANCH" =~ ^wip/[A-Za-z0-9._/-]+$ ]] || ! git check-ref-format "refs/heads/$BRANCH"; then
+            echo "::error::refused: '$shown' - only branches wip/... (letters, digits, . _ / -, a git branch name)"
+            summary "Refused: \`$shown\` - only branches \`wip/...\`."
+            exit 1
+          fi
+          err="$RUNNER_TEMP/get.err"
+          if ! got=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq '.ref + " " + .object.sha' 2>"$err"); then
+            echo "::error::no branch $shown in $REPO"
+            summary "No branch \`$shown\` in \`$REPO\` - nothing to delete."
+            exit 1
+          fi
+          ref=${got% *}
+          sha=${got#* }
+          if [ "$ref" != "refs/heads/$BRANCH" ] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub gave another branch - nothing deleted"
+            exit 1
+          fi
+          echo "::notice title=$shown::head $sha"
+          summary "Branch \`$shown\`, head \`$sha\`."
+          summary ""
+          summary "Bring back: \`gh api -X POST repos/$REPO/git/refs -f ref=refs/heads/$BRANCH -f sha=$sha\`"
+          summary ""
+          if [ "$DRY_RUN" = true ]; then
+            echo "dry run: $shown ($sha) not deleted"
+            summary "Dry run - nothing deleted."
+            exit 0
+          fi
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH"
+          if gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .ref > /dev/null 2>&1; then
+            echo "::error::$shown is still there after the delete"
+            exit 1
+          fi
+          echo "deleted: $shown ($sha)"
+          summary "Deleted."
