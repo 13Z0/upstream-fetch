@@ -1,0 +1,71 @@
+# Probe: does a job start on a GitHub-hosted runner of this public repository while jobs of the private 13Z0/13Z0 are
+# stopped by the account's spending limit, how big is the runner, what API limits the job token gets on a public
+# upstream, and does the SYNC_TOKEN secret read the private 13Z0/13Z0 and 13Z0/upstream-issues. Prints totals only.
+name: Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Runner
+        run: |
+          echo "cpus: $(nproc)"
+          free -m | awk '/^Mem:/ { print "memory, MB: " $2 }'
+          df -BG --output=avail / | tail -1 | awk '{ print "disk free: " $1 }'
+          . /etc/os-release && echo "os: $PRETTY_NAME"
+
+      - name: Job token, REST
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS -o /dev/null -D headers.txt \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/raspberrypi/pico-sdk/issues?per_page=1
+          grep -i '^x-ratelimit-' headers.txt | tr -d '\r'
+          rm -f headers.txt
+
+      - name: Job token, GraphQL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api graphql -f query='query { rateLimit { limit used remaining cost resetAt } }' --jq '.data.rateLimit'
+
+      - name: SYNC_TOKEN is set
+        id: sync
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$T" ]; then
+            echo "::error::SYNC_TOKEN is empty"
+            exit 1
+          fi
+          echo "SYNC_TOKEN: set"
+
+      - name: SYNC_TOKEN, private 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          sparse-checkout: tools/upstream
+          persist-credentials: false
+
+      - name: SYNC_TOKEN, reads and limits
+        if: always() && steps.sync.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          fail=0
+          if gh api repos/13Z0/upstream-issues/commits/master --jq '"13Z0/upstream-issues master: " + .sha[0:7]'; then :; else fail=1; fi
+          if gh api repos/13Z0/13Z0/actions/workflows/claude-api.yml --jq '"13Z0/13Z0 claude-api.yml: " + .state'; then :; else fail=1; fi
+          gh api rate_limit --jq '"SYNC_TOKEN REST: limit \(.resources.core.limit), remaining \(.resources.core.remaining)"'
+          exit $fail
