@@ -16,13 +16,14 @@
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
 #   gh api repos/13Z0/upstream-fetch/actions/workflows/host-tests.yml/dispatches -f ref=master -f 'inputs[only]=md- mcd13-' -f 'inputs[mode]=quick' -f 'inputs[branch]=master'
+# only=all runs every test of the mode (quick: the whole suite of tools/test_all.py, as local-host-tests.yml of 13Z0/13Z0).
 name: Host tests
 
 on:
   workflow_dispatch:
     inputs:
       only:
-        description: "The --only words of tools/test_all.py of 13Z0/13Z0, space-separated"
+        description: "The --only words of tools/test_all.py of 13Z0/13Z0, space-separated; all - every test of the mode"
         required: true
       mode:
         description: "quick, or full - with the runs of mutations (hours)"
@@ -81,9 +82,12 @@ jobs:
             echo "::error::no SYNC_TOKEN secret"
             exit 1
           fi
-          for x in $only; do
-            echo "::add-mask::$x"
-          done
+          # all: every test of the mode - nothing to mask, and the scripts get no --only
+          if [ "$only" != all ]; then
+            for x in $only; do
+              echo "::add-mask::$x"
+            done
+          fi
           [ "$branch" = master ] || echo "::add-mask::$branch"
           if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
             echo "::error::13Z0/13Z0 has no such branch"
@@ -142,6 +146,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out/$ARCH" JOBS="$(nproc)" TESTS_ONLY="$ONLY"
+          [ "$ONLY" != all ] || TESTS_ONLY=
           [ "$MODE" != full ] || export TEST_TIMEOUT=19800
           mkdir -p "$OUT"
           code=0
