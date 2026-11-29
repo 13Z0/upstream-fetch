@@ -1,0 +1,158 @@
+# The 1320 firmware of a port of 13Z0 and its sizes (tools/local/port_1320.sh of the private 13Z0/13Z0: the port's
+# fork at its BASE with the patches of fw/emulators/<port>, pico_shared with fw/pico_shared/patches, pico-sdk and
+# TinyUSB of the lock), on the standard runners of this public repository - 4 CPUs, free - while no job of 13Z0/13Z0
+# starts on a GitHub runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the
+# branch asked for (SYNC_TOKEN); the toolchains come from its release «toolchains» in a step of their own, and the
+# build runs without the token. Two jobs: the toolchain asked for (the first row of tools/toolchains/toolchains.tsv
+# when empty) and the second compiler of every measure, GCC 15 of our build (input a; none - one job). Everything the
+# build prints stays on the runner, and no image leaves it (an artifact of a public repository can be downloaded by
+# anyone): this log and the job's summary carry the table of the levels only - bytes, the heap and the verdicts of
+# check_ram_calls.py and sram_budget.py check.
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/port-1320.yml/dispatches -f ref=master -f 'inputs[port]=pico-peanutGB' -f 'inputs[from]=0005' -f 'inputs[branch]=master'
+name: Port 1320
+
+on:
+  workflow_dispatch:
+    inputs:
+      port:
+        description: "A folder of fw/emulators/ of 13Z0/13Z0 (pico-peanutGB, pico-infonesPlus, pico-genesisPlus, ...)"
+        required: true
+      from:
+        description: "From patch (the first level - every patch up to it); empty - 0002"
+        required: false
+        default: ""
+      to:
+        description: "To patch; empty - the last"
+        required: false
+        default: ""
+      branch:
+        description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
+        required: false
+        default: master
+      toolchain:
+        description: "A row of tools/toolchains/toolchains.tsv: empty - the first, else a version of arm-none-eabi-gcc or <name>@<version>"
+        required: false
+        default: ""
+      a:
+        description: "The second compiler of the measure, a second job: a row of toolchains.tsv; none - the toolchain only"
+        required: false
+        default: "13z0-15.3.0"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run:
+    name: ${{ matrix.tc == inputs.toolchain && 'Port 1320' || format('Port 1320 - A, {0}', matrix.tc) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        tc: ${{ fromJSON((inputs.a == '' || inputs.a == 'none' || inputs.a == inputs.toolchain) && format('["{0}"]', inputs.toolchain) || format('["{0}", "{1}"]', inputs.toolchain, inputs.a)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PORT_IN: ${{ inputs.port }}
+      FROM_IN: ${{ inputs.from }}
+      TO_IN: ${{ inputs.to }}
+      BRANCH: ${{ inputs.branch }}
+      TC_PICK: ${{ matrix.tc }}
+    steps:
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          case "$PORT_IN" in
+            '' | */* | .* | *[!A-Za-z0-9._-]*) echo "::error::port - a folder of fw/emulators/"; exit 1 ;;
+          esac
+          for v in "$FROM_IN" "$TO_IN"; do
+            case "$v" in
+              *[!0-9]*) echo "::error::from and to - numbers of patches or empty"; exit 1 ;;
+            esac
+          done
+          case "$TC_PICK" in
+            *[!A-Za-z0-9._@-]* | @* | *@*@*) echo "::error::toolchain - a version or <name>@<version> of toolchains.tsv"; exit 1 ;;
+          esac
+          case "$BRANCH" in
+            '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Arguments and tools
+        id: dirs
+        run: |
+          set -- "$PORT_IN"
+          if [ -n "$FROM_IN" ]; then set -- "$@" "$FROM_IN"; elif [ -n "$TO_IN" ]; then set -- "$@" 0002; fi
+          if [ -n "$TO_IN" ]; then set -- "$@" "$TO_IN"; fi
+          if ! DRY=1 sh code/tools/local/port_1320.sh "$@" > "$RUNNER_TEMP/dry.log" 2>&1; then
+            echo "::error::port_1320.sh refused the arguments: $(tail -n 1 "$RUNNER_TEMP/dry.log" | cut -c1-160)"
+            exit 1
+          fi
+          echo "args=$*" >> "$GITHUB_OUTPUT"
+          if ! command -v ninja > /dev/null || ! command -v cmake > /dev/null; then
+            sudo apt-get update -q > /dev/null && sudo apt-get install -y -q ninja-build cmake > /dev/null
+          fi
+          echo "cores: $(nproc), $(cmake --version | head -n 1), ninja $(ninja --version)"
+
+      # the toolchain from the release «toolchains» of 13Z0/13Z0 (a private repository: gh needs the token) into the
+      # folder port_1320.sh takes it from (WORK/tools), so the build itself needs no token
+      - name: Toolchain
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          case "$TC_PICK" in
+            *@*) name=${TC_PICK%@*} ver=${TC_PICK#*@} ;;
+            *) name=arm-none-eabi-gcc ver=$TC_PICK ;;
+          esac
+          if ! tc=$(sh code/tools/toolchains/fetch.sh "$name" "$RUNNER_TEMP/work/tools" $ver 2> "$RUNNER_TEMP/fetch.log"); then
+            echo "::error::the toolchain did not come: $(grep -c . "$RUNNER_TEMP/fetch.log") lines of errors"
+            exit 1
+          fi
+          echo "toolchain: $name ${ver:-the first row}"
+
+      - name: Build
+        env:
+          ARGS: ${{ steps.dirs.outputs.args }}
+        run: |
+          export OUT="$RUNNER_TEMP/out" WORK="$RUNNER_TEMP/work" JOBS="$(nproc)"
+          mkdir -p "$OUT"
+          code=0
+          sh code/tools/local/port_1320.sh $ARGS > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          if [ "$code" != 0 ] || [ ! -s "$OUT/report.md" ]; then
+            echo "::error::port_1320.sh ended with code $code and no report"
+            exit 1
+          fi
+
+      # report.md: the verdict line, then the table of the levels - only these lines leave the runner
+      - name: Sizes
+        run: |
+          r=$RUNNER_TEMP/out/report.md
+          verdict=$(grep -m1 '^\*\*' "$r" || true)
+          table=$(awk '/^\| patches \|/ { on = 1 } on && /^\|/ { print } on && !/^\|/ { exit }' "$r")
+          { echo "$verdict"; echo; echo "$table"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$verdict"
+          echo "$table"
+          rows=$(echo "$table" | awk -F '|' 'NR > 2 { gsub(/ /, "", $2); printf "%s: .text %s .data %s .bss %s, SRAM code %s, heap %s; ", $2, $4, $5, $6, $7, $8 }')
+          echo "::notice title=Sizes ${TC_PICK:-first row}::$rows"
+          case "$verdict" in
+            '**All ok'*) ;;
+            *) echo "::error::$verdict"; exit 1 ;;
+          esac

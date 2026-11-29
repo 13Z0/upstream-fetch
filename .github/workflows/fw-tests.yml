@@ -1,0 +1,128 @@
+# The host tests of the 13Z0 firmware (tools/test_all.py of the private 13Z0/13Z0) on x64 and on arm64, on the
+# standard runners of this public repository - 4 CPUs, 16 GB, free - while no job of 13Z0/13Z0 starts on a GitHub
+# runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
+# (SYNC_TOKEN); the forks the tests fetch are public; the Python of the lock (tools/env/setup.sh) and the C compiler
+# of Ubuntu 24.04 (GCC 13.3), as in the cloud of Claude. Everything the tests print stays on the runner: this log
+# carries a line per test - its name, ok or the error, and the last line it printed, its totals - and the lines of
+# x64 and arm64 must be the same (a result may not depend on the machine).
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=psram13z0 audiodec' -f 'inputs[branch]=master'
+name: Firmware tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Tests of tools/test_all.py of 13Z0/13Z0, space-separated (its --only words)"
+        required: true
+      branch:
+        description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
+        required: false
+        default: master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Tests ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      x64: ${{ steps.run.outputs.x64 }}
+      arm64: ${{ steps.run.outputs.arm64 }}
+    env:
+      TESTS: ${{ inputs.tests }}
+      BRANCH: ${{ inputs.branch }}
+    steps:
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          case "$TESTS" in
+            '' | *[!a-z0-9_\ -]*) echo "::error::tests - names of tools/test_all.py, space-separated"; exit 1 ;;
+          esac
+          case "$BRANCH" in
+            '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      # ENV_TESTS: the lock's Ubuntu packages come only for the tests that name them (tools/env/setup.sh)
+      - name: Python of the lock
+        run: |
+          if ! py=$(ENV_TESTS="$TESTS" sh code/tools/env/setup.sh "$RUNNER_TEMP/venv" 2> "$RUNNER_TEMP/setup.log"); then
+            echo "::error::the environment of the lock was not set up: $(grep -c . "$RUNNER_TEMP/setup.log") lines of errors"
+            exit 1
+          fi
+          dirname "$py" >> "$GITHUB_PATH"
+
+      # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
+      # for each test, «-- <name> пропущен: ...» for a skipped one; here - the name, the result and the last line,
+      # without the seconds, so the two machines can be compared
+      - name: Tests
+        id: run
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          fail=0 all=
+          for t in $TESTS; do
+            code=0
+            (cd code && python3 -I tools/test_all.py quick --only "$t") > "$RUNNER_TEMP/$t.txt" 2>&1 || code=$?
+            [ "$code" = 0 ] || fail=1
+            lines=$(awk '
+              /^-- / { n = $2; if ($3 == "пропущен:") print n ": skipped"; next }
+              /^   .* за [0-9]+ с: / { r = $0; sub(/^   /, "", r); sub(/ за [0-9]+ с: /, ": ", r); print n " - " r }
+            ' "$RUNNER_TEMP/$t.txt")
+            [ -n "$lines" ] || lines="$t: no result, code $code"
+            while IFS= read -r l; do
+              echo "$l"
+              all="$all$l; "
+            done <<< "$lines"
+          done
+          echo "::notice title=Tests $ARCH::$all"
+          echo "$ARCH=$all" >> "$GITHUB_OUTPUT"
+          exit "$fail"
+
+  same:
+    name: The same on x64 and arm64
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare
+        env:
+          X64: ${{ needs.tests.outputs.x64 }}
+          ARM64: ${{ needs.tests.outputs.arm64 }}
+        run: |
+          if [ -z "$X64" ] || [ "$X64" != "$ARM64" ]; then
+            echo "::error::the lines of the tests differ between x64 and arm64"
+            exit 1
+          fi
+          echo "the same lines on x64 and arm64"

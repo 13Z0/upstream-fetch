@@ -1,13 +1,15 @@
 # upstream-fetch
 
-Snapshot and mirror of upstream issues and pull requests for the [13Z0](https://13z0.com) project, run on the GitHub-hosted runners of this public repository.
+Snapshot and mirror of upstream issues and pull requests for the [13Z0](https://13z0.com) project, and host tests and port builds of its firmware, run on the GitHub-hosted runners of this public repository.
 
 - [`upstream-fetch.yml`](.github/workflows/upstream-fetch.yml) — daily and by hand: the snapshot and the mirror, the mirror in parts side by side, one commit to the data at the end.
 - [`ledger.yml`](.github/workflows/ledger.yml) — daily, after the fetch, and by hand: the tests of the review's ledger on x64 and arm64, then the ledger of verdicts over the mirror and its SQLite bases as release assets of the data repository.
 - [`probe.yml`](.github/workflows/probe.yml) — by hand: does a job start here, how big is the runner, what API limits the job token gets.
+- [`fw-tests.yml`](.github/workflows/fw-tests.yml) — by hand: host tests of the firmware (`tools/test_all.py` of 13Z0/13Z0, the names asked for) on x64 and arm64; a line per test, and the two machines must give the same lines.
+- [`port-1320.yml`](.github/workflows/port-1320.yml) — by hand: the 1320 firmware of a port with its patches and its sizes, with the toolchain asked for and GCC 15 beside it; no image leaves the runner.
 - [`status.md`](status.md) — totals of the last run.
 - Triggers: `schedule` and `workflow_dispatch` only. No `pull_request`, `pull_request_target` or `issue_comment`: a pull request from outside never runs here and never sees a secret.
 - The scripts live in the private 13Z0/13Z0 and are checked out at run time; the data goes to the private 13Z0/upstream-issues. This repository holds only the workflows, this README, the status and the license.
-- The public log carries totals only: upstreams, requests and errors per job. The full run log is a file in 13Z0/upstream-issues.
+- The public log carries totals only: upstreams, requests and errors per job; for the firmware - a line per test and the table of sizes. The full run log of the fetch is a file in 13Z0/upstream-issues; that of a test or a build stays on the runner.
 
 License: [BSD-2-Clause](LICENSE).
