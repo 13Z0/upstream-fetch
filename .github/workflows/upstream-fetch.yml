@@ -53,6 +53,10 @@ on:
         description: "Mirror: parts side by side"
         type: string
         default: "4"
+      threads:
+        description: "Mirror: pages of a list at once in a pass of everything, each part; empty - 13 shared by the parts"
+        type: string
+        default: ""
       snapshot:
         description: "With a mirror: the snapshot too, beside it"
         type: boolean
@@ -202,6 +206,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           MODE: ${{ inputs.mirror_mode || 'auto' }}
           MINUTES: ${{ inputs.mirror_minutes || '300' }}
+          THREADS: ${{ inputs.threads }}
           PART: ${{ matrix.part }}
           PARTS: ${{ needs.plan.outputs.parts }}
           NOW: ${{ needs.plan.outputs.now }}
@@ -214,8 +219,10 @@ jobs:
           case "$NAMES" in all | '') NAMES= ;; esac
           case "$MINUTES" in ''|*[!0-9]*) MINUTES=300 ;; esac
           # pages of a list at once in a pass of everything - thirteen for the run (aZ, 29.11.2026: «ускоришь на 13
-          # потоков»), shared by the parts: the token of the job has 15 000 requests an hour for all of them
+          # потоков»), shared by the parts: the token of the job has 15 000 requests an hour for all of them; the input
+          # `threads` - so many each part (a giant left alone in its part, the small ones incremental)
           export MIRROR_THREADS=$(( 13 / PARTS > 0 ? 13 / PARTS : 1 ))
+          case "$THREADS" in ''|*[!0-9]*) ;; *) MIRROR_THREADS=$THREADS ;; esac
           code=0
           python3 -I code/tools/upstream/fetch_parts.py mirror --part "$PART" --parts "$PARTS" --now "$NOW" \
             --mode "$MODE" --minutes "$MINUTES" -o data --log "data/$LOG" $NAMES || code=$?
