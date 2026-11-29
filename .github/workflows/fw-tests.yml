@@ -104,11 +104,13 @@ jobs:
         env:
           T: ${{ secrets.SYNC_TOKEN }}
         run: |
-          if git clone -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/testroms.git" code/testroms > /dev/null 2>&1; then
+          if git clone -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/testroms.git" code/testroms > /dev/null 2> "$RUNNER_TEMP/testroms.err"; then
             echo "testroms: came, $(du -sm code/testroms | cut -f1) MB"
           else
             rm -rf code/testroms
-            echo "::warning::13Z0/testroms did not come: the tests that need it are skipped"
+            # git's own reason, without the address: «not found» - the token does not reach the repository
+            why=$(grep -o -i -E 'not found|authentication failed|could not read|denied|timed out|no space' "$RUNNER_TEMP/testroms.err" | head -n 1)
+            echo "::warning::13Z0/testroms did not come (${why:-git $?}): the tests that need it are skipped"
           fi
 
       # ENV_TESTS: the lock's Ubuntu packages come only for the tests that name them (tools/env/setup.sh)
