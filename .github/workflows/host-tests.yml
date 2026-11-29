@@ -107,14 +107,15 @@ jobs:
       # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
       # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml
       # does since 5d9c867; this workflow and state-fuzz.yml used actions/checkout until 29.11.2026, and every run
-      # of theirs showed one). The whole history of that commit and no other ref: a test takes the files of an old
-      # commit by git archive, and a fetch of every branch would name the branches.
+      # of theirs showed one). The history of that commit since 28.10.2026 21:34 and no other ref - the rule of 13Z0
+      # for its clones since 29.11.2026: the bases of its variants are in it (the test variants), and older history
+      # holds files that left the repository (583 MB); a fetch of every branch would name the branches.
       - name: Scripts - 13Z0/13Z0
         env:
           T: ${{ secrets.SYNC_TOKEN }}
         run: |
           git init -q code
-          git -C code fetch -q --no-tags "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$HT_SHA"
+          git -C code fetch -q --no-tags --shallow-since='2026-10-28 21:34 +0100' "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$HT_SHA"
           git -C code checkout -q FETCH_HEAD
 
       - name: Tools
