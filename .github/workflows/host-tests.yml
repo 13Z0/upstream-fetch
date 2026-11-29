@@ -118,6 +118,21 @@ jobs:
           git -C code fetch -q --no-tags --shallow-since='2026-10-28 21:34 +0100' "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$HT_SHA"
           git -C code checkout -q FETCH_HEAD
 
+      # The private 13Z0/testroms - the project's test ROMs and dumps - into testroms/ of the checkout, where the tests
+      # look for it (tools/local/host_tests.sh, tools/test_all.py); without it they are skipped. Quiet git, as the commit
+      # above: nothing of it - files, names, hashes, frames, sound - goes to this public log, its summary or artifacts;
+      # the verdicts and counters go to the private 13Z0/runs (13Z0/13Z0 docs/local/README.md, the free runners).
+      - name: Test ROMs - 13Z0/testroms
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if git clone -q --depth 1 --no-tags "https://x-access-token:$T@github.com/13Z0/testroms.git" code/testroms > /dev/null 2>&1; then
+            echo "testroms: came, $(du -sm code/testroms | cut -f1) MB"
+          else
+            rm -rf code/testroms
+            echo "::warning::13Z0/testroms did not come: the tests that need it are skipped"
+          fi
+
       - name: Tools
         run: |
           need=
