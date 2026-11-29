@@ -184,8 +184,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # The step stops before the job does, so what was read is packed and handed over even when an upstream's lists
+      # outrun the mirror's own limit (mirror_minutes bounds new upstreams and the pages of GraphQL, not a REST list).
       - name: Mirror
         id: run
+        timeout-minutes: 330
         env:
           # The upstreams are read with the job's token: a fine-grained personal token is shown none of the mentions
           # made from repositories outside its own (13Z0/13Z0 docs/upstream/snapshot-tools.md, 4.6).
@@ -265,6 +268,7 @@ jobs:
 
       - name: Snapshot
         id: run
+        timeout-minutes: 165
         env:
           GH_TOKEN: ${{ github.token }}
           REPOS: ${{ inputs.repos }}
