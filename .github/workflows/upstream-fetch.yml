@@ -113,15 +113,18 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # The names of the upstreams asked for by hand come from the event, not from the text of the workflow, and are
+      # masked: a value in a step's env is printed in this public log before any mask (each job masks them itself).
       - name: What runs
         id: what
         env:
           EVENT: ${{ github.event_name }}
-          MIRROR: ${{ inputs.mirror }}
           PARTS: ${{ inputs.parts }}
           SNAP: ${{ inputs.snapshot }}
         run: |
           set -f
+          MIRROR=$(jq -r '.inputs.mirror // ""' "$GITHUB_EVENT_PATH")
+          for x in $MIRROR; do [ "$x" = all ] || echo "::add-mask::$x"; done
           now=$(date -u +%s)
           {
             echo "code=$(git -C code rev-parse HEAD)"
@@ -194,7 +197,7 @@ jobs:
           # The upstreams are read with the job's token: a fine-grained personal token is shown none of the mentions
           # made from repositories outside its own (13Z0/13Z0 docs/upstream/snapshot-tools.md, 4.6).
           GH_TOKEN: ${{ github.token }}
-          NAMES: ${{ github.event_name == 'workflow_dispatch' && inputs.mirror || 'all' }}
+          EVENT: ${{ github.event_name }}
           MODE: ${{ inputs.mirror_mode || 'auto' }}
           MINUTES: ${{ inputs.mirror_minutes || '300' }}
           PART: ${{ matrix.part }}
@@ -203,7 +206,10 @@ jobs:
           LOG: ${{ needs.plan.outputs.log }}
         run: |
           set -f
-          case "$NAMES" in all) NAMES= ;; esac
+          NAMES=all
+          [ "$EVENT" != workflow_dispatch ] || NAMES=$(jq -r '.inputs.mirror // "all"' "$GITHUB_EVENT_PATH")
+          for x in $NAMES; do [ "$x" = all ] || echo "::add-mask::$x"; done
+          case "$NAMES" in all | '') NAMES= ;; esac
           case "$MINUTES" in ''|*[!0-9]*) MINUTES=300 ;; esac
           code=0
           python3 -I code/tools/upstream/fetch_parts.py mirror --part "$PART" --parts "$PARTS" --now "$NOW" \
@@ -272,10 +278,11 @@ jobs:
         timeout-minutes: 165
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOS: ${{ inputs.repos }}
           LOG: ${{ needs.plan.outputs.log }}
         run: |
           set -f
+          REPOS=$(jq -r '.inputs.repos // ""' "$GITHUB_EVENT_PATH")
+          for x in $REPOS; do echo "::add-mask::$x"; done
           code=0
           python3 -I code/tools/upstream/fetch_parts.py snapshot -o data --log "data/$LOG" $REPOS || code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
