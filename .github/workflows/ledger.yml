@@ -4,8 +4,9 @@
 # repository, with the scripts checked out from 13Z0/13Z0 at run time:
 #
 #   Tests   the tests of the ledger's scripts (no network) on x64 and on arm64, with the Python and the SQLite of
-#           the lock tools/env/versions.tsv; the totals of the two must be the same - a result may not depend on
-#           the machine.
+#           the lock tools/env/versions.tsv, and the check of the roles of upstream/repos.txt with the self-tests
+#           of roles.py and origin.py; the totals of the two must be the same - a result may not depend on the
+#           machine.
 #   Ledger  the seed (the written verdicts of the old reviews), the snapshot minus the ledger per upstream, the
 #           gates of the snapshot, the check of the mechanics against the known findings - committed to the private
 #           13Z0/upstream-issues (ledger/, the full output - logs/<day>-<run>/ledger.txt); the SQLite bases, one per
@@ -97,6 +98,24 @@ jobs:
             # only the line of totals goes to this log: «name: N из M ...»
             line=$(grep -E '^[a-z-]+: [0-9]+ из [0-9]+( \([A-Za-z0-9 .,]+\))?$' "$RUNNER_TEMP/$t.txt" | tail -1 || true)
             [ -n "$line" ] || line="$t: no totals"
+            [ "$code" = 0 ] || { fail=1; line="$line - FAIL"; }
+            echo "$line"
+            all="$all$line; "
+          done
+          # the roles of repos.txt and where a core's copy came from (task 401 of 13Z0/13Z0): the check of the file
+          # and the self-tests of roles.py and origin.py
+          code=0
+          python3 -I code/tools/upstream/roles.py check > "$RUNNER_TEMP/roles-check.txt" 2>&1 || code=$?
+          line=$(grep -oE 'ошибок — [0-9]+$' "$RUNNER_TEMP/roles-check.txt" | tail -1 || true)
+          line="roles-check: ${line:-no totals}"
+          [ "$code" = 0 ] || { fail=1; line="$line - FAIL"; }
+          echo "$line"
+          all="$all$line; "
+          for t in roles origin; do
+            code=0
+            python3 -I "code/tools/upstream/$t.py" --selftest > "$RUNNER_TEMP/$t-selftest.txt" 2>&1 || code=$?
+            line=$(grep -E '^selftest: [0-9]+ из [0-9]+$' "$RUNNER_TEMP/$t-selftest.txt" | tail -1 || true)
+            line="$t-${line:-selftest: no totals}"
             [ "$code" = 0 ] || { fail=1; line="$line - FAIL"; }
             echo "$line"
             all="$all$line; "
