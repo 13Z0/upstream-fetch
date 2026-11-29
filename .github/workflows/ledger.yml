@@ -11,16 +11,18 @@
 #           13Z0/upstream-issues (ledger/, the full output - logs/<day>-<run>/ledger.txt); the SQLite bases, one per
 #           upstream and index.db - assets of the release ledger-db there, only the bases whose bytes changed.
 #
-# Daily, some hours after «Upstream fetch», and in its concurrency group: while a fetch is running the job waits
-# for it, so the ledger is made of the day's mirror. By hand: tests only, or all; `beside` runs the ledger without
-# waiting for a running fetch (they touch different files of the data, the push is retried over a rebase).
+# Daily, hours after «Upstream fetch» (02:33 UTC; its weekly pass of everything ends before 09:30), so the ledger
+# is made of the day's mirror. By hand: tests only, or all - after a mirror pass started by hand, press it then.
+# The job has a concurrency group of its own, not the fetch's: a group keeps one pending run, so a ledger queued
+# behind a running fetch would cancel a fetch queued there, and the other way round. A ledger beside a running
+# fetch does no harm: they touch different files of the data, and the push is retried over a rebase.
 #
 # Triggers: schedule and workflow_dispatch only, as everywhere in this repository. This log carries totals only.
 name: Ledger
 
 on:
   schedule:
-    - cron: "13 9 * * *"
+    - cron: "13 10 * * *"
   workflow_dispatch:
     inputs:
       what:
@@ -28,10 +30,6 @@ on:
         type: choice
         options: [all, tests]
         default: all
-      beside:
-        description: "Do not wait for a running fetch"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -136,7 +134,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     concurrency:
-      group: ${{ inputs.beside && format('ledger-{0}', github.run_id) || 'upstream-fetch' }}
+      group: ledger
       cancel-in-progress: false
     steps:
       - name: Scripts - 13Z0/13Z0
