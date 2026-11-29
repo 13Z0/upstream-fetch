@@ -213,6 +213,9 @@ jobs:
           for x in $NAMES; do [ "$x" = all ] || echo "::add-mask::$x"; done
           case "$NAMES" in all | '') NAMES= ;; esac
           case "$MINUTES" in ''|*[!0-9]*) MINUTES=300 ;; esac
+          # pages of a list at once in a pass of everything - thirteen for the run (aZ, 29.11.2026: «ускоришь на 13
+          # потоков»), shared by the parts: the token of the job has 15 000 requests an hour for all of them
+          export MIRROR_THREADS=$(( 13 / PARTS > 0 ? 13 / PARTS : 1 ))
           code=0
           python3 -I code/tools/upstream/fetch_parts.py mirror --part "$PART" --parts "$PARTS" --now "$NOW" \
             --mode "$MODE" --minutes "$MINUTES" -o data --log "data/$LOG" $NAMES || code=$?
