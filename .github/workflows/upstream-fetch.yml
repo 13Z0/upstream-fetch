@@ -6,7 +6,8 @@
 #
 # Daily: the snapshot (fetch_issues.py - the daily review of 13Z0/13Z0 reads it) and the mirror of every upstream
 # (mirror.py, mode auto: incremental, a pass of everything with the comparison once a week) in parts side by side;
-# then the daily review starts in 13Z0/13Z0 (claude-api.yml). By hand: the snapshot alone (mirror empty), the mirror
+# then, when the variable DAILY_REVIEW of this repository is on, the daily review starts in 13Z0/13Z0 (claude-api.yml).
+# By hand: the snapshot alone (mirror empty), the mirror
 # alone (mirror = all or fork names) or both (and snapshot ticked).
 #
 # The parts: every job computes its own from the same commits of 13Z0/13Z0 and 13Z0/upstream-issues and the same
@@ -437,9 +438,13 @@ jobs:
           exit 1
 
       # The daily review of the snapshot (13Z0/13Z0 claude-api.yml, task tools/api/tasks/upstream-digest.md) - after
-      # the daily snapshot, as it ran after the scheduled «Иссуес апстримов» of 13Z0/13Z0 before.
+      # the daily snapshot, as it ran after the scheduled «Иссуес апстримов» of 13Z0/13Z0 before - only with the
+      # variable DAILY_REVIEW = on. Off since 29.11.2026: the old review would read the same news the full review of the
+      # mirror through the journal of verdicts reads (13Z0/13Z0 tasks 335 and 156; aZ, 14:35: «какой смысл сейчас в
+      # этом бессмысленном прогоне за 12 дней кроме траты времени?»); the daily review after the snapshot comes back
+      # with task 156, as the journal's «snapshot minus journal».
       - name: Daily review in 13Z0/13Z0
-        if: github.event_name == 'schedule' && needs.snapshot.result == 'success' && steps.data.outcome == 'success'
+        if: github.event_name == 'schedule' && vars.DAILY_REVIEW == 'on' && needs.snapshot.result == 'success' && steps.data.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
