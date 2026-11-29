@@ -11,7 +11,7 @@
 # depend on the machine), which the hashes show here.
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
-#   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=psram13z0 audiodec' -f 'inputs[branch]=master'
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=<names of tools/test_all.py>' -f 'inputs[branch]=master'
 name: Firmware tests
 
 on:
