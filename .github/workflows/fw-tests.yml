@@ -109,7 +109,7 @@ jobs:
           else
             rm -rf code/testroms
             # git's own reason, without the address: «not found» - the token does not reach the repository
-            why=$(grep -o -i -E 'not found|authentication failed|could not read|denied|timed out|no space' "$RUNNER_TEMP/testroms.err" | head -n 1)
+            why=$(grep -o -i -E 'not found|authentication failed|could not read|denied|timed out|no space' "$RUNNER_TEMP/testroms.err" | head -n 1 || true)
             echo "::warning::13Z0/testroms did not come (${why:-git $?}): the tests that need it are skipped"
           fi
 
