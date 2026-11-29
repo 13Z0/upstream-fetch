@@ -6,14 +6,16 @@
 #
 # Daily: the snapshot (fetch_issues.py - the daily review of 13Z0/13Z0 reads it) and the mirror of every upstream
 # (mirror.py, mode auto: incremental, a pass of everything with the comparison once a week) in parts side by side;
-# then the daily review starts in 13Z0/13Z0 (claude-api.yml). By hand: the snapshot alone (mirror empty) or the
-# mirror alone (mirror = all or fork names).
+# then the daily review starts in 13Z0/13Z0 (claude-api.yml). By hand: the snapshot alone (mirror empty), the mirror
+# alone (mirror = all or fork names) or both (and snapshot ticked).
 #
 # The parts: every job computes its own from the same commits of 13Z0/13Z0 and 13Z0/upstream-issues and the same
 # moment, so no plan and no names pass through this run; a part hands its changes to the commit job as a diff,
-# encrypted with SYNC_TOKEN, since an artifact of a public repository can be downloaded by anyone. 5 parts by
-# default: a job makes about 2 500 requests an hour (pico-sdk: 416 in 596 s), the job token has 15 000 an hour
-# (probe 46262919892, 29.11.2026: x-ratelimit-limit 15000) - the rest is the snapshot's.
+# encrypted with SYNC_TOKEN, since an artifact of a public repository can be downloaded by anyone. 4 parts by
+# default: a job makes about 2 500 requests an hour (pico-sdk: 416 in 596 s), the job token has 15 000 an hour for
+# all the jobs of this repository (probe 46262919892, 29.11.2026: x-ratelimit-limit 15000), and the snapshot beside
+# them takes some 2 700 in half an hour to an hour: 4 x 2 500 + 4 600 is under 15 000 even on the weekly pass of
+# everything.
 #
 # Triggers: schedule and workflow_dispatch only - no pull_request, pull_request_target or issue_comment, so a pull
 # request from outside never runs here and never sees a secret. SYNC_TOKEN: a fine-grained token of aZ for 13Z0/13Z0
@@ -49,7 +51,11 @@ on:
       parts:
         description: "Mirror: parts side by side"
         type: string
-        default: "5"
+        default: "4"
+      snapshot:
+        description: "With a mirror: the snapshot too, beside it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -112,6 +118,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           MIRROR: ${{ inputs.mirror }}
           PARTS: ${{ inputs.parts }}
+          SNAP: ${{ inputs.snapshot }}
         run: |
           set -f
           now=$(date -u +%s)
@@ -127,8 +134,9 @@ jobs:
             snapshot=1 mirror=
           else
             snapshot=0 mirror=$MIRROR
+            [ "$SNAP" = true ] && snapshot=1
           fi
-          case "$PARTS" in ''|*[!0-9]*) PARTS=5 ;; esac
+          case "$PARTS" in ''|*[!0-9]*) PARTS=4 ;; esac
           echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
           echo "parts=$PARTS" >> "$GITHUB_OUTPUT"
           if [ -n "$mirror" ]; then
