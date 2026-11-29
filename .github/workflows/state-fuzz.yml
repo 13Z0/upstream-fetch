@@ -1,0 +1,186 @@
+# Every field of a save state at its bounds - the whole run, a session a job (tools/local/state_fuzz.sh of the
+# private 13Z0/13Z0: the port's fork at its BASE with the patches of fw/emulators/<port>, the stand built with ASan
+# and UBSan, then the fuzzer of the session: each file is a state with one field at a bound, loaded and played), on
+# the standard runners of this public repository - 4 CPUs, free - while no job of 13Z0/13Z0 starts on a GitHub
+# runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
+# (SYNC_TOKEN); the port's fork is public; the C compiler is Ubuntu 24.04's (GCC 13.3), and the stand and the fuzzer
+# run without the token. What a session's stand needs and may not leave it stays in the runner's work folder, the
+# state files too.
+#
+# This log is public, so it carries totals only: how many files and how many failed. The report - the fuzzer's
+# output, a line a failed case, the stand's reports of the first failures, text only - goes to the private
+# 13Z0/runs, state-fuzz-free/<day>-<run>/<system>-<session>/ (its clone in 13Z0/13Z0 - data/local/).
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/state-fuzz.yml/dispatches -f ref=master -f 'inputs[system]=md' -f 'inputs[branch]=master'
+name: State fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: "md or sms"
+        required: false
+        default: md
+      stride:
+        description: "Every K-th case (1 - all)"
+        required: false
+        default: "1"
+      random:
+        description: "N more files of random fields a session (0 - none)"
+        required: false
+        default: "0"
+      branch:
+        description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
+        required: false
+        default: master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    name: Session ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(inputs.system == 'sms' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]') }}
+    steps:
+      # The inputs come from the event, not from the text of the workflow; the branch is checked out by its commit,
+      # so the log of the checkout names no branch. The session is the n-th of the script's own list.
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          N: ${{ matrix.n }}
+        run: |
+          system=$(jq -r '.inputs.system // "md"' "$GITHUB_EVENT_PATH")
+          stride=$(jq -r '.inputs.stride // "1"' "$GITHUB_EVENT_PATH")
+          random=$(jq -r '.inputs.random // "0"' "$GITHUB_EVENT_PATH")
+          branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          case "$system" in
+            md | sms) ;;
+            *) echo "::error::system - md or sms"; exit 1 ;;
+          esac
+          case "$stride$random" in
+            '' | *[!0-9]*) echo "::error::stride and random - numbers"; exit 1 ;;
+          esac
+          case "$branch" in
+            '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+          [ "$branch" = master ] || echo "::add-mask::$branch"
+          if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
+            echo "::error::13Z0/13Z0 has no such branch"
+            exit 1
+          fi
+          {
+            echo "SYSTEM=$system"
+            echo "STRIDE=$stride"
+            echo "RANDOM_N=$random"
+            echo "SHA=$sha"
+            echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+          } >> "$GITHUB_ENV"
+          echo "system $system, session $N, stride $stride, random $random, commit $sha"
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ env.SHA }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      # the session: the n-th name of the list state_fuzz.sh has for the system (a list longer than the matrix would
+      # leave sessions out, a shorter one ends the job here: both say so)
+      - name: Session and tools
+        env:
+          N: ${{ matrix.n }}
+        run: |
+          key=$([ "$SYSTEM" = md ] && echo 'regression' || echo 'sms gg')
+          list=$(sed -n 's/^ *sessions="\(.*\)"$/\1/p' code/tools/local/state_fuzz.sh | grep -- "$key" | head -n 1)
+          count=$(echo $list | wc -w)
+          want=$([ "$SYSTEM" = md ] && echo 11 || echo 3)
+          if [ "$count" != "$want" ]; then
+            echo "::error::state_fuzz.sh has $count sessions for $SYSTEM, this workflow's matrix $want"
+            exit 1
+          fi
+          session=$(echo $list | cut -d' ' -f"$N")
+          echo "SESSION=$session" >> "$GITHUB_ENV"
+          command -v ninja > /dev/null || { sudo apt-get update -q > /dev/null && sudo apt-get install -y -q ninja-build > /dev/null; }
+          echo "cores: $(nproc), $(cc --version | head -n 1)"
+
+      # state_fuzz.sh ends with 0 when its report is written - a failed file is FAIL in report.md
+      - name: Fuzz
+        run: |
+          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out" JOBS="$(nproc)" STAND_CC=system STRIDE RANDOM_N
+          mkdir -p "$OUT"
+          code=0
+          sh code/tools/local/state_fuzz.sh "$SYSTEM" "$SESSION" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          dest=$OUT/$SYSTEM-$SESSION
+          if [ "$code" != 0 ] || [ ! -s "$dest/report.md" ]; then
+            echo "::error::state_fuzz.sh ended with code $code and no report"
+            exit 1
+          fi
+          files=$(sed -n 's/^.*: \([0-9][0-9]*\) files, \([0-9][0-9]*\) failed.*$/\1/p' "$dest/report.md" | tail -n 1)
+          failed=$(sed -n 's/^.*: \([0-9][0-9]*\) files, \([0-9][0-9]*\) failed.*$/\2/p' "$dest/report.md" | tail -n 1)
+          line="files ${files:-?}, failed ${failed:-?}"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          ! grep -q 'FAIL' "$dest/report.md" && [ "${failed:-1}" = 0 ]
+
+      # Text only: a file with a NUL byte, an image, a ROM-like or media extension or a state file stops the commit;
+      # a text over 4 MB is cut to its last 2000 lines. The token is on the runner only from here on.
+      - name: Report - 13Z0/runs
+        if: always() && env.SESSION != ''
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          src=$RUNNER_TEMP/out/$SYSTEM-$SESSION
+          mkdir -p "$src"
+          [ ! -s "$RUNNER_TEMP/run.log" ] || tail -n 200 "$RUNNER_TEMP/run.log" > "$src/run-tail.log"
+          printf 'run: %s\n13Z0: %s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "${SHA:0:7}" >> "$src/env.txt"
+          bin=$(find "$src" -type f -exec grep -laP '\x00' {} +) || true
+          ext=$(find "$src" -type f \( -iname '*.elf' -o -iname '*.uf2' -o -iname '*.bin' -o -iname '*.hex' \
+            -o -iname '*.rom' -o -iname '*.zip' -o -iname '*.png' -o -iname '*.ppm' -o -iname '*.wav' -o -iname '*.sta' \))
+          if [ -n "$bin$ext" ]; then
+            echo "::error::the report holds what may not leave the runner: $(echo $bin $ext | wc -w) files"
+            exit 1
+          fi
+          find "$src" -type f -size +4M | while read -r f; do
+            tail -n 2000 "$f" > "$f.cut" && mv "$f.cut" "$f"
+          done
+          if ! git clone -q --depth 1 "https://x-access-token:$T@github.com/13Z0/runs.git" "$RUNNER_TEMP/runs" 2> /dev/null; then
+            echo "::error::the token of this repository does not reach the private 13Z0/runs: the report stays on the runner"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/runs"
+          dest=state-fuzz-free/$DAY-$GITHUB_RUN_ID/$SYSTEM-$SESSION
+          for _ in 1 2 3 4 5 6 7 8; do
+            mkdir -p "$(dirname "$dest")"
+            rm -rf "$dest"
+            cp -R "$src" "$dest"
+            git add -A "$dest"
+            printf '%s\n\n%s\n' "State fuzz: run $GITHUB_RUN_ID, $SYSTEM-$SESSION" \
+              "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
+            git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
+            if git push -q origin HEAD:master 2> /dev/null; then
+              echo "report: 13Z0/runs, state-fuzz-free/$DAY-$GITHUB_RUN_ID, session ${{ matrix.n }}"
+              exit 0
+            fi
+            sleep $((3 + RANDOM % 18))
+            git fetch -q origin master
+            git reset -q --hard FETCH_HEAD
+          done
+          echo "::error::the push to 13Z0/runs did not go through eight times"
+          exit 1

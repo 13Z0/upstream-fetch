@@ -6,6 +6,8 @@ Snapshot and mirror of upstream issues and pull requests for the [13Z0](https://
 - [`ledger.yml`](.github/workflows/ledger.yml) — daily, after the fetch, and by hand: the tests of the review's ledger on x64 and arm64, then the ledger of verdicts over the mirror and its SQLite bases as release assets of the data repository.
 - [`probe.yml`](.github/workflows/probe.yml) — by hand: does a job start here, how big is the runner, what API limits the job token gets.
 - [`fw-tests.yml`](.github/workflows/fw-tests.yml) — by hand: host tests of the firmware (`tools/test_all.py` of 13Z0/13Z0, the names asked for) on x64 and arm64; the two machines must give the same lines, the lines themselves go to the private 13Z0/runs.
+- [`host-tests.yml`](.github/workflows/host-tests.yml) — by hand: the host tests that need the stands of the ports (`tools/local/host_tests.sh` of 13Z0/13Z0), quick or full, on x64 and arm64; the same rule of the same lines, the report goes to the private 13Z0/runs.
+- [`state-fuzz.yml`](.github/workflows/state-fuzz.yml) — by hand: every field of a save state at its bounds, a session a job (`tools/local/state_fuzz.sh` of 13Z0/13Z0); the log has the counts, the report goes to the private 13Z0/runs.
 - [`port-1320.yml`](.github/workflows/port-1320.yml) — by hand: the 1320 firmware of a port with its patches and its sizes, with the toolchain asked for and GCC 15 beside it; the report goes to the private 13Z0/runs, no image leaves the runner.
 - [`delete-branch.yml`](.github/workflows/delete-branch.yml) — by hand: deletes a task branch `wip/...` of 13Z0/13Z0 after its task is accepted (names `wip/...` only; the head goes to the summary, with the command that brings it back).
 - [`status.md`](status.md) — totals of the last run.

@@ -1,0 +1,239 @@
+# The host tests of the 13Z0 firmware that need the stands of its ports (tools/local/host_tests.sh of the private
+# 13Z0/13Z0: every port's fork at its BASE with the patches of fw/emulators/<port>, the stands built from them, then
+# tools/test_all.py, quick or full, with the --only words asked for) on x64 and on arm64, on the standard runners of
+# this public repository - 4 CPUs, free - while no job of 13Z0/13Z0 starts on a GitHub runner (the spending limit,
+# since 21.11.2026). fw-tests.yml beside it runs the tests that need no stand. The scripts are checked out from
+# 13Z0/13Z0 at the branch asked for (SYNC_TOKEN); the forks the stands are built from are public; the C compiler is
+# Ubuntu 24.04's (GCC 13.3) and the Python the lock's (tools/env/setup.sh), as in fw-tests.yml; the ARM toolchain of
+# the M33 tests comes from the release «toolchains» of 13Z0/13Z0 in a step of its own, and the stands and the tests
+# run without the token. What a stand needs and may not leave it stays in the runner's work folder.
+#
+# This log is public, so it carries totals only: how many tests, how many ok, failed and skipped, and a hash of the
+# lines; the --only words and the branch are read from the event and masked. The lines - a test's name, ok or the
+# error, the last line it printed - with the report, the environment and the logs of the preparation go to the
+# private 13Z0/runs, host-tests-free/<day>-<run>/<arch>/ (its clone in 13Z0/13Z0 - data/local/); the lines of x64 and
+# arm64 must be the same (a result may not depend on the machine), which the hashes show here.
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/host-tests.yml/dispatches -f ref=master -f 'inputs[only]=md- mcd13-' -f 'inputs[mode]=quick' -f 'inputs[branch]=master'
+name: Host tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "The --only words of tools/test_all.py of 13Z0/13Z0, space-separated"
+        required: true
+      mode:
+        description: "quick, or full - with the runs of mutations (hours)"
+        required: false
+        default: quick
+      branch:
+        description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
+        required: false
+        default: master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Host tests ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      x64: ${{ steps.run.outputs.x64 }}
+      arm64: ${{ steps.run.outputs.arm64 }}
+    steps:
+      # The inputs come from the event, not from the text of the workflow: a value written into a step's env or
+      # script is printed in this public log before any mask; masked here, they are *** wherever they show later.
+      # The branch is checked out by its commit, so the log of the checkout names no branch.
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          only=$(jq -r '.inputs.only // ""' "$GITHUB_EVENT_PATH")
+          mode=$(jq -r '.inputs.mode // "quick"' "$GITHUB_EVENT_PATH")
+          branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          case "$only" in
+            '' | *[!a-z0-9_\ -]*) echo "::error::only - words of tools/test_all.py, space-separated"; exit 1 ;;
+          esac
+          case "$mode" in
+            quick | full) ;;
+            *) echo "::error::mode - quick or full"; exit 1 ;;
+          esac
+          case "$branch" in
+            '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+          for x in $only; do
+            echo "::add-mask::$x"
+          done
+          [ "$branch" = master ] || echo "::add-mask::$branch"
+          if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
+            echo "::error::13Z0/13Z0 has no such branch"
+            exit 1
+          fi
+          {
+            echo "ONLY=$only"
+            echo "MODE=$mode"
+            echo "BRANCH=$branch"
+            echo "SHA=$sha"
+            echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+          } >> "$GITHUB_ENV"
+          echo "words asked: $(echo $only | wc -w), mode $mode, commit $sha"
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ env.SHA }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          need=
+          command -v ninja > /dev/null || need="$need ninja-build"
+          command -v cmake > /dev/null || need="$need cmake"
+          python3 -c 'import ensurepip' 2> /dev/null || need="$need python3-venv"
+          if [ -n "$need" ]; then
+            sudo apt-get update -q > /dev/null && sudo apt-get install -y -q $need > /dev/null
+          fi
+          echo "cores: $(nproc), $(uname -m), $(cc --version | head -n 1)"
+
+      # the ARM toolchain of the M33 tests, from the release «toolchains» of 13Z0/13Z0 (a private repository: gh needs
+      # the token) into the folder the scripts take it from (WORK/tools), so the tests themselves need no token;
+      # without it those tests are skipped, and say so in their lines
+      - name: Toolchain
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if sh code/tools/toolchains/fetch.sh arm-none-eabi-gcc "$RUNNER_TEMP/work/tools" > /dev/null 2> "$RUNNER_TEMP/fetch.log"; then
+            echo "toolchain: came"
+          else
+            echo "::warning::the ARM toolchain did not come ($(grep -c . "$RUNNER_TEMP/fetch.log") lines of errors): the M33 tests are skipped"
+          fi
+
+      # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
+      # for each test, «-- <name> пропущен: ...» for a skipped one; the lines - the name, the result and the last line,
+      # without the seconds, so the two machines can be compared - go to the private 13Z0/runs, here - their counts.
+      # host_tests.sh ends with 0 when its report is written, whatever failed: the verdict is the lines'.
+      - name: Tests
+        id: run
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out/$ARCH" JOBS="$(nproc)" TESTS_ONLY="$ONLY"
+          [ "$MODE" != full ] || export TEST_TIMEOUT=19800
+          mkdir -p "$OUT"
+          code=0
+          sh code/tools/local/host_tests.sh system "$MODE" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          log=$WORK/runs/test_all.log
+          lines=
+          [ ! -s "$log" ] || lines=$(awk '
+            /^-- / { n = $2; if ($3 == "пропущен:") print n ": skipped"; next }
+            /^   .* за [0-9]+ с: / { r = $0; sub(/^   /, "", r); sub(/ за [0-9]+ с: /, ": ", r); print n " - " r }
+          ' "$log")
+          [ -n "$lines" ] || lines="no result, code $code"
+          printf '%s\n' "$lines" > "$OUT/lines.txt"
+          n=$(grep -c . "$OUT/lines.txt" || true)
+          ok=$(grep -c -E '^[^ ]+ - ok: ' "$OUT/lines.txt" || true)
+          skipped=$(grep -c -E '^[^ ]+: skipped$' "$OUT/lines.txt" || true)
+          hash=$(sha256sum < "$OUT/lines.txt" | cut -c1-16)
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "only: $ONLY, mode: $MODE, branch: $BRANCH"
+            echo "arch: $ARCH, $(uname -m), $(nproc) CPUs"
+          } >> "$OUT/env.txt"
+          line="tests $n: ok $ok, failed $((n - ok - skipped)), skipped $skipped; lines $hash"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          echo "$ARCH=$hash" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] && [ -s "$log" ] && [ "$ok" -gt 0 ] && [ "$((n - ok - skipped))" = 0 ]
+
+      # Text only, as local-host-tests.yml of 13Z0/13Z0 checks it: a file with a NUL byte, a firmware image, a ROM-like
+      # or media extension stops the commit; a text over 4 MB is cut to its last 2000 lines. The token is on the
+      # runner only from here on, after the tests ran.
+      - name: Details - 13Z0/runs
+        if: always() && env.SHA != ''
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          src=$RUNNER_TEMP/out/$ARCH
+          mkdir -p "$src"
+          [ ! -s "$RUNNER_TEMP/run.log" ] || tail -n 400 "$RUNNER_TEMP/run.log" > "$src/run-tail.log"
+          [ ! -s "$RUNNER_TEMP/fetch.log" ] || tail -n 50 "$RUNNER_TEMP/fetch.log" > "$src/toolchain.log"
+          [ -e "$src/env.txt" ] || printf '13Z0: %s\nrun: %s\nno tests ran\n' "${SHA:0:7}" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$src/env.txt"
+          bin=$(find "$src" -type f -exec grep -laP '\x00' {} +) || true
+          ext=$(find "$src" -type f \( -iname '*.elf' -o -iname '*.uf2' -o -iname '*.bin' -o -iname '*.hex' \
+            -o -iname '*.rom' -o -iname '*.nes' -o -iname '*.pce' -o -iname '*.sms' -o -iname '*.zip' \
+            -o -iname '*.png' -o -iname '*.ppm' -o -iname '*.wav' -o -iname '*.sta' \))
+          if [ -n "$bin$ext" ]; then
+            echo "::error::the details hold what may not leave the runner: $(echo $bin $ext | wc -w) files"
+            exit 1
+          fi
+          find "$src" -type f -size +4M | while read -r f; do
+            tail -n 2000 "$f" > "$f.cut" && mv "$f.cut" "$f"
+          done
+          if ! git clone -q --depth 1 "https://x-access-token:$T@github.com/13Z0/runs.git" "$RUNNER_TEMP/runs" 2> /dev/null; then
+            echo "::error::the token of this repository does not reach the private 13Z0/runs: the details stay on the runner"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/runs"
+          dest=host-tests-free/$DAY-$GITHUB_RUN_ID/$ARCH
+          for _ in 1 2 3 4 5 6 7 8; do
+            mkdir -p "$(dirname "$dest")"
+            rm -rf "$dest"
+            cp -R "$src" "$dest"
+            git add -A "$dest"
+            printf '%s\n\n%s\n' "Host tests: run $GITHUB_RUN_ID, $ARCH" \
+              "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
+            git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
+            if git push -q origin HEAD:master 2> /dev/null; then
+              echo "details: 13Z0/runs, $dest"
+              exit 0
+            fi
+            sleep $((3 + RANDOM % 18))
+            git fetch -q origin master
+            git reset -q --hard FETCH_HEAD
+          done
+          echo "::error::the push to 13Z0/runs did not go through eight times"
+          exit 1
+
+  same:
+    name: The same on x64 and arm64
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare
+        env:
+          X64: ${{ needs.tests.outputs.x64 }}
+          ARM64: ${{ needs.tests.outputs.arm64 }}
+        run: |
+          if [ -z "$X64" ] || [ "$X64" != "$ARM64" ]; then
+            echo "::error::the lines of the tests differ between x64 and arm64 (hashes $X64 and $ARM64)"
+            exit 1
+          fi
+          echo "the same lines on x64 and arm64"
