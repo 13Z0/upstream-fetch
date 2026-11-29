@@ -1,0 +1,254 @@
+# The verdict ledger of the review of the upstreams of 13Z0, after the mirror (the private 13Z0/13Z0:
+# docs/upstream/ledger.md): every record of the mirror gets a verdict, and what is left to read is «the snapshot
+# minus the ledger». This workflow does the part no model is needed for, on the standard runners of this public
+# repository, with the scripts checked out from 13Z0/13Z0 at run time:
+#
+#   Tests   the tests of the ledger's scripts (no network) on x64 and on arm64, with the Python and the SQLite of
+#           the lock tools/env/versions.tsv; the totals of the two must be the same - a result may not depend on
+#           the machine.
+#   Ledger  the seed (the written verdicts of the old reviews), the snapshot minus the ledger per upstream, the
+#           gates of the snapshot, the check of the mechanics against the known findings - committed to the private
+#           13Z0/upstream-issues (ledger/, the full output - logs/<day>-<run>/ledger.txt); the SQLite bases, one per
+#           upstream and index.db - assets of the release ledger-db there, only the bases whose bytes changed.
+#
+# Daily, some hours after «Upstream fetch», and in its concurrency group: while a fetch is running the job waits
+# for it, so the ledger is made of the day's mirror. By hand: tests only, or all; `beside` runs the ledger without
+# waiting for a running fetch (they touch different files of the data, the push is retried over a rebase).
+#
+# Triggers: schedule and workflow_dispatch only, as everywhere in this repository. This log carries totals only.
+name: Ledger
+
+on:
+  schedule:
+    - cron: "13 9 * * *"
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "all - the tests and the ledger; tests - the tests on x64 and arm64 only"
+        type: choice
+        options: [all, tests]
+        default: all
+      beside:
+        description: "Do not wait for a running fetch"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Tests ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      x64: ${{ steps.run.outputs.x64 }}
+      arm64: ${{ steps.run.outputs.arm64 }}
+    steps:
+      - name: SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      # ENV_TESTS: none of the lock's Ubuntu packages is for these tests, so setup.sh installs none.
+      - name: Python of the lock
+        env:
+          ENV_TESTS: upstream-ledger
+        run: |
+          if ! py=$(sh code/tools/env/setup.sh "$RUNNER_TEMP/venv" 2> "$RUNNER_TEMP/setup.log"); then
+            echo "::error::the environment of the lock was not set up: $(grep -c . "$RUNNER_TEMP/setup.log") lines of errors"
+            exit 1
+          fi
+          dirname "$py" >> "$GITHUB_PATH"
+
+      - name: Tests
+        id: run
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          fail=0 all=
+          for t in test_ledger test_ledger_db test_reading; do
+            code=0
+            python3 -I "code/tools/upstream/$t.py" > "$RUNNER_TEMP/$t.txt" 2>&1 || code=$?
+            # only the line of totals goes to this log: «name: N из M ...»
+            line=$(grep -E '^[a-z-]+: [0-9]+ из [0-9]+( \([A-Za-z0-9 .,]+\))?$' "$RUNNER_TEMP/$t.txt" | tail -1 || true)
+            [ -n "$line" ] || line="$t: no totals"
+            [ "$code" = 0 ] || { fail=1; line="$line - FAIL"; }
+            echo "$line"
+            all="$all$line; "
+          done
+          code=0
+          line=$(python3 -I code/tools/upstream/ledger_release.py --selftest 2>/dev/null | tail -1) || code=$?
+          [ "$code" = 0 ] || { fail=1; line="ledger-release: FAIL"; }
+          echo "$line"
+          all="$all$line"
+          echo "::notice title=Tests $ARCH::$all"
+          echo "$ARCH=$all" >> "$GITHUB_OUTPUT"
+          exit "$fail"
+
+  same:
+    name: The same on x64 and arm64
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare
+        env:
+          X64: ${{ needs.tests.outputs.x64 }}
+          ARM64: ${{ needs.tests.outputs.arm64 }}
+        run: |
+          if [ -z "$X64" ] || [ "$X64" != "$ARM64" ]; then
+            echo "::error::the totals of the tests differ between x64 and arm64"
+            exit 1
+          fi
+          echo "the same totals on x64 and arm64"
+
+  ledger:
+    name: Ledger
+    needs: [tests, same]
+    if: github.event_name == 'schedule' || inputs.what == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ inputs.beside && format('ledger-{0}', github.run_id) || 'upstream-fetch' }}
+      cancel-in-progress: false
+    steps:
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Data - 13Z0/upstream-issues
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/upstream-issues
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: data
+          fetch-depth: 1
+
+      - name: Python of the lock
+        env:
+          ENV_TESTS: upstream-ledger
+        run: |
+          if ! py=$(sh code/tools/env/setup.sh "$RUNNER_TEMP/venv" 2> "$RUNNER_TEMP/setup.log"); then
+            echo "::error::the environment of the lock was not set up: $(grep -c . "$RUNNER_TEMP/setup.log") lines of errors"
+            exit 1
+          fi
+          dirname "$py" >> "$GITHUB_PATH"
+
+      # Every command's own output goes to the log of the run in the private data; here - its exit code and numbers.
+      - name: Seed, coverage, gates, the known findings
+        id: ledger
+        run: |
+          log="data/logs/$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID"
+          mkdir -p "$log"
+          echo "log=$log" >> "$GITHUB_OUTPUT"
+          snap=$(git -C data rev-parse --short HEAD)
+          L="python3 -I code/tools/upstream/ledger.py -o data"
+          bad=0
+          run() {
+            name=$1
+            shift
+            code=0
+            { echo "== $name"; "$@"; } >> "$log/ledger.txt" 2>&1 || code=$?
+            echo "$name: code $code"
+            return "$code"
+          }
+          run seed $L seed || bad=1
+          run coverage $L coverage --write --to data/ledger/coverage.tsv --snapshot "$snap" || bad=1
+          run gates $L gates --snapshot "$snap" || echo "gates: a gate of the snapshot is closed"
+          run golden python3 -I code/tools/upstream/reading.py -o data golden --check || bad=1
+          if [ -s data/ledger/coverage.tsv ]; then
+            awk -F '\t' '
+              /^#/ || $1 == "fork" { next }
+              { n++; u += $3; v += $4 + $5 + $6 + $7; w += $8 + $9 + $11; c += $12 }
+              END { printf "upstreams with a mirror %d, records %d, with a verdict %d, without %d in %d cases\n", n, u, v, w, c }
+            ' data/ledger/coverage.tsv
+          fi
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
+
+      - name: Bases
+        id: bases
+        env:
+          LOG: ${{ steps.ledger.outputs.log }}
+        run: |
+          code=0
+          { echo "== bases"; python3 -I code/tools/upstream/ledger_db.py -o data build "$RUNNER_TEMP/db"; } \
+            >> "$LOG/ledger.txt" 2>&1 || code=$?
+          echo "bases: code $code, files $(find "$RUNNER_TEMP/db" -name '*.db' | wc -l)"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      # --prune only after a build that failed on no upstream: a base that was not built today is not one to delete.
+      - name: Release ledger-db of 13Z0/upstream-issues
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          BUILT: ${{ steps.bases.outputs.code }}
+        run: |
+          prune=
+          [ "$BUILT" != 0 ] || prune=--prune
+          python3 -I code/tools/upstream/ledger_release.py "$RUNNER_TEMP/db" $prune 2> "$RUNNER_TEMP/release.log" || {
+            echo "::error::the release was not updated: $(grep -c . "$RUNNER_TEMP/release.log") lines of errors"
+            exit 1
+          }
+
+      - name: Commit the data
+        if: always() && steps.ledger.outcome == 'success'
+        working-directory: data
+        run: |
+          git add -A ledger logs
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git -c user.name="Actions" -c user.email="github@13z0.com" commit -q -m "Ledger: $(date -u +%Y-%m-%d), run $GITHUB_RUN_ID"
+          for i in 1 2 3; do
+            if git push -q origin HEAD:master; then
+              exit 0
+            fi
+            git pull --rebase -q origin master
+          done
+          exit 1
+
+      - name: Red
+        if: always()
+        env:
+          BAD: ${{ steps.ledger.outputs.bad }}
+          BUILT: ${{ steps.bases.outputs.code }}
+        run: |
+          if [ "$BAD" != 0 ] || [ "$BUILT" != 0 ]; then
+            echo "::error::the ledger: a step failed (seed, coverage or the known findings: $BAD; bases: $BUILT) - the log is in 13Z0/upstream-issues"
+            exit 1
+          fi
