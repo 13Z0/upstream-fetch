@@ -2,9 +2,13 @@
 # standard runners of this public repository - 4 CPUs, 16 GB, free - while no job of 13Z0/13Z0 starts on a GitHub
 # runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
 # (SYNC_TOKEN); the forks the tests fetch are public; the Python of the lock (tools/env/setup.sh) and the C compiler
-# of Ubuntu 24.04 (GCC 13.3), as in the cloud of Claude. Everything the tests print stays on the runner: this log
-# carries a line per test - its name, ok or the error, and the last line it printed, its totals - and the lines of
-# x64 and arm64 must be the same (a result may not depend on the machine).
+# of Ubuntu 24.04 (GCC 13.3), as in the cloud of Claude.
+#
+# This log is public, so it carries totals only: how many tests, how many ok, failed and skipped, and a hash of the
+# lines; the names of the tests and of the branch are read from the event and masked. The lines - a test's name, ok
+# or the error, the last line it printed - and each test's output go to the private 13Z0/runs, fw-tests/<day>-<run>/
+# <arch>/ (its clone in 13Z0/13Z0 - data/local/); the lines of x64 and arm64 must be the same (a result may not
+# depend on the machine), which the hashes show here.
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
 #   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=psram13z0 audiodec' -f 'inputs[branch]=master'
@@ -44,30 +48,47 @@ jobs:
     outputs:
       x64: ${{ steps.run.outputs.x64 }}
       arm64: ${{ steps.run.outputs.arm64 }}
-    env:
-      TESTS: ${{ inputs.tests }}
-      BRANCH: ${{ inputs.branch }}
     steps:
+      # The inputs come from the event, not from the text of the workflow: a value written into a step's env or
+      # script is printed in this public log before any mask; masked here, they are *** wherever they show later.
+      # The branch is checked out by its commit, so the log of the checkout names no branch.
       - name: Inputs and SYNC_TOKEN
         env:
           T: ${{ secrets.SYNC_TOKEN }}
         run: |
-          case "$TESTS" in
+          tests=$(jq -r '.inputs.tests // ""' "$GITHUB_EVENT_PATH")
+          branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          case "$tests" in
             '' | *[!a-z0-9_\ -]*) echo "::error::tests - names of tools/test_all.py, space-separated"; exit 1 ;;
           esac
-          case "$BRANCH" in
+          case "$branch" in
             '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
           esac
           if [ -z "$T" ]; then
             echo "::error::no SYNC_TOKEN secret"
             exit 1
           fi
+          for x in $tests; do
+            echo "::add-mask::$x"
+          done
+          [ "$branch" = master ] || echo "::add-mask::$branch"
+          if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
+            echo "::error::13Z0/13Z0 has no such branch"
+            exit 1
+          fi
+          {
+            echo "TESTS=$tests"
+            echo "BRANCH=$branch"
+            echo "SHA=$sha"
+            echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+          } >> "$GITHUB_ENV"
+          echo "tests asked: $(echo $tests | wc -w), commit $sha"
 
       - name: Scripts - 13Z0/13Z0
         uses: actions/checkout@v7
         with:
           repository: 13Z0/13Z0
-          ref: ${{ inputs.branch }}
+          ref: ${{ env.SHA }}
           token: ${{ secrets.SYNC_TOKEN }}
           path: code
           fetch-depth: 1
@@ -83,31 +104,87 @@ jobs:
           dirname "$py" >> "$GITHUB_PATH"
 
       # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
-      # for each test, «-- <name> пропущен: ...» for a skipped one; here - the name, the result and the last line,
-      # without the seconds, so the two machines can be compared
+      # for each test, «-- <name> пропущен: ...» for a skipped one; the lines - the name, the result and the last line,
+      # without the seconds, so the two machines can be compared - go to the private 13Z0/runs, here - their counts
       - name: Tests
         id: run
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          fail=0 all=
+          out=$RUNNER_TEMP/out/$ARCH
+          mkdir -p "$out"
+          fail=0
+          : > "$out/lines.txt"
           for t in $TESTS; do
             code=0
-            (cd code && python3 -I tools/test_all.py quick --only "$t") > "$RUNNER_TEMP/$t.txt" 2>&1 || code=$?
+            (cd code && python3 -I tools/test_all.py quick --only "$t") > "$out/$t.txt" 2>&1 || code=$?
             [ "$code" = 0 ] || fail=1
             lines=$(awk '
               /^-- / { n = $2; if ($3 == "пропущен:") print n ": skipped"; next }
               /^   .* за [0-9]+ с: / { r = $0; sub(/^   /, "", r); sub(/ за [0-9]+ с: /, ": ", r); print n " - " r }
-            ' "$RUNNER_TEMP/$t.txt")
+            ' "$out/$t.txt")
             [ -n "$lines" ] || lines="$t: no result, code $code"
-            while IFS= read -r l; do
-              echo "$l"
-              all="$all$l; "
-            done <<< "$lines"
+            printf '%s\n' "$lines" >> "$out/lines.txt"
           done
-          echo "::notice title=Tests $ARCH::$all"
-          echo "$ARCH=$all" >> "$GITHUB_OUTPUT"
+          n=$(grep -c . "$out/lines.txt" || true)
+          ok=$(grep -c -E '^[^ ]+ - ok: ' "$out/lines.txt" || true)
+          skipped=$(grep -c -E '^[^ ]+: skipped$' "$out/lines.txt" || true)
+          hash=$(sha256sum < "$out/lines.txt" | cut -c1-16)
+          {
+            echo "13Z0: $(git -C code rev-parse --short HEAD)"
+            echo "tests: $TESTS"
+            echo "branch: $BRANCH"
+            echo "arch: $ARCH, $(uname -m), $(python3 --version), $(cc --version | head -n 1)"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$out/env.txt"
+          line="tests $n: ok $ok, failed $((n - ok - skipped)), skipped $skipped; lines $hash"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          echo "$ARCH=$hash" >> "$GITHUB_OUTPUT"
           exit "$fail"
+
+      # Text only: a file with a NUL byte or over 4 MB is cut to its last 2000 lines, as text. The token is on the
+      # runner only from here on, after the tests ran.
+      - name: Details - 13Z0/runs
+        if: always() && env.SHA != ''
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          shopt -s nullglob
+          src=$RUNNER_TEMP/out/$ARCH
+          mkdir -p "$src"
+          [ ! -s "$RUNNER_TEMP/setup.log" ] || cp "$RUNNER_TEMP/setup.log" "$src/setup.log"
+          [ -e "$src/env.txt" ] || printf '13Z0: %s\nrun: %s\nno tests ran\n' "${SHA:0:7}" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$src/env.txt"
+          for f in "$src"/*; do
+            if grep -qaP '\x00' "$f" || [ "$(stat -c %s "$f")" -gt 4000000 ]; then
+              tail -n 2000 "$f" | tr -d '\000' > "$f.cut" && mv "$f.cut" "$f"
+            fi
+          done
+          if ! git clone -q --depth 1 "https://x-access-token:$T@github.com/13Z0/runs.git" "$RUNNER_TEMP/runs" 2> /dev/null; then
+            echo "::error::the token of this repository does not reach the private 13Z0/runs: the details stay on the runner"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/runs"
+          dest=fw-tests/$DAY-$GITHUB_RUN_ID/$ARCH
+          for _ in 1 2 3 4 5 6 7 8; do
+            mkdir -p "$dest"
+            cp "$src"/* "$dest"/
+            git add -A "$dest"
+            printf '%s\n\n%s\n' "Firmware tests: run $GITHUB_RUN_ID, $ARCH" \
+              "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
+            git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
+            if git push -q origin HEAD:master 2> /dev/null; then
+              echo "details: 13Z0/runs, $dest"
+              exit 0
+            fi
+            sleep $((3 + RANDOM % 18))
+            git fetch -q origin master
+            git reset -q --hard FETCH_HEAD
+          done
+          echo "::error::the push to 13Z0/runs did not go through eight times"
+          exit 1
 
   same:
     name: The same on x64 and arm64
@@ -122,7 +199,7 @@ jobs:
           ARM64: ${{ needs.tests.outputs.arm64 }}
         run: |
           if [ -z "$X64" ] || [ "$X64" != "$ARM64" ]; then
-            echo "::error::the lines of the tests differ between x64 and arm64"
+            echo "::error::the lines of the tests differ between x64 and arm64 (hashes $X64 and $ARM64)"
             exit 1
           fi
           echo "the same lines on x64 and arm64"

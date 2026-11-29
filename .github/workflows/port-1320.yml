@@ -4,10 +4,13 @@
 # starts on a GitHub runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the
 # branch asked for (SYNC_TOKEN); the toolchains come from its release «toolchains» in a step of their own, and the
 # build runs without the token. Two jobs: the toolchain asked for (the first row of tools/toolchains/toolchains.tsv
-# when empty) and the second compiler of every measure, GCC 15 of our build (input a; none - one job). Everything the
-# build prints stays on the runner, and no image leaves it (an artifact of a public repository can be downloaded by
-# anyone): this log and the job's summary carry the table of the levels only - bytes, the heap and the verdicts of
-# check_ram_calls.py and sram_budget.py check.
+# when empty) and the second compiler of every measure, GCC 15 of our build (input a; none - one job).
+#
+# This log is public, so it carries totals only: how many levels, how many built and passed the checks, and the
+# verdict; the port and the branch are read from the event and masked. The report - the table of the levels with
+# the bytes, the heap and the checks, results.tsv, env.txt and the tails of the logs, text only and no image - goes
+# to the private 13Z0/runs, port-1320/<port>/<day>[-N]/, the place of local-port-1320.yml of 13Z0/13Z0 (its clone
+# there - data/local/; tools/local/port_compilers.py reads both).
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
 #   gh api repos/13Z0/upstream-fetch/actions/workflows/port-1320.yml/dispatches -f ref=master -f 'inputs[port]=pico-peanutGB' -f 'inputs[from]=0005' -f 'inputs[branch]=master'
@@ -57,20 +60,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      PORT_IN: ${{ inputs.port }}
-      FROM_IN: ${{ inputs.from }}
-      TO_IN: ${{ inputs.to }}
-      BRANCH: ${{ inputs.branch }}
       TC_PICK: ${{ matrix.tc }}
     steps:
+      # The inputs come from the event, not from the text of the workflow: a value written into a step's env or
+      # script is printed in this public log before any mask; masked here, they are *** wherever they show later.
+      # The branch is checked out by its commit, so the log of the checkout names no branch.
       - name: Inputs and SYNC_TOKEN
         env:
           T: ${{ secrets.SYNC_TOKEN }}
         run: |
-          case "$PORT_IN" in
+          port=$(jq -r '.inputs.port // ""' "$GITHUB_EVENT_PATH")
+          from=$(jq -r '.inputs.from // ""' "$GITHUB_EVENT_PATH")
+          to=$(jq -r '.inputs.to // ""' "$GITHUB_EVENT_PATH")
+          branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          case "$port" in
             '' | */* | .* | *[!A-Za-z0-9._-]*) echo "::error::port - a folder of fw/emulators/"; exit 1 ;;
           esac
-          for v in "$FROM_IN" "$TO_IN"; do
+          for v in "$from" "$to"; do
             case "$v" in
               *[!0-9]*) echo "::error::from and to - numbers of patches or empty"; exit 1 ;;
             esac
@@ -78,19 +84,33 @@ jobs:
           case "$TC_PICK" in
             *[!A-Za-z0-9._@-]* | @* | *@*@*) echo "::error::toolchain - a version or <name>@<version> of toolchains.tsv"; exit 1 ;;
           esac
-          case "$BRANCH" in
+          case "$branch" in
             '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
           esac
           if [ -z "$T" ]; then
             echo "::error::no SYNC_TOKEN secret"
             exit 1
           fi
+          echo "::add-mask::$port"
+          [ "$branch" = master ] || echo "::add-mask::$branch"
+          if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
+            echo "::error::13Z0/13Z0 has no such branch"
+            exit 1
+          fi
+          {
+            echo "PORT_IN=$port"
+            echo "FROM_IN=$from"
+            echo "TO_IN=$to"
+            echo "SHA=$sha"
+            echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+          } >> "$GITHUB_ENV"
+          echo "commit $sha"
 
       - name: Scripts - 13Z0/13Z0
         uses: actions/checkout@v7
         with:
           repository: 13Z0/13Z0
-          ref: ${{ inputs.branch }}
+          ref: ${{ env.SHA }}
           token: ${{ secrets.SYNC_TOKEN }}
           path: code
           fetch-depth: 1
@@ -141,17 +161,75 @@ jobs:
             exit 1
           fi
 
-      # report.md: the verdict line, then the table of the levels - only these lines leave the runner
-      - name: Sizes
+      # Text only, as local-port-1320.yml of 13Z0/13Z0 checks it: a file with a NUL byte, a firmware image, a ROM-like
+      # or media extension, or a file over 4 MB stops the commit. The token is on the runner only from here on.
+      - name: Report - 13Z0/runs
+        id: report
+        if: always() && steps.dirs.outcome == 'success'
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
         run: |
-          r=$RUNNER_TEMP/out/report.md
-          verdict=$(grep -m1 '^\*\*' "$r" || true)
-          table=$(awk '/^\| patches \|/ { on = 1 } on && /^\|/ { print } on && !/^\|/ { exit }' "$r")
-          { echo "$verdict"; echo; echo "$table"; } >> "$GITHUB_STEP_SUMMARY"
+          src=$RUNNER_TEMP/out
+          mkdir -p "$src/logs"
+          if [ ! -s "$src/report.md" ]; then
+            # no report: what the toolchain and the build said, the tails only
+            for f in fetch run; do
+              [ ! -s "$RUNNER_TEMP/$f.log" ] || tail -n 200 "$RUNNER_TEMP/$f.log" > "$src/logs/$f-tail.log"
+            done
+            [ -e "$src/env.txt" ] || printf '13Z0: %s\nTC_PICK: %s\nrun: %s\nno report\n' "${SHA:0:7}" "$TC_PICK" \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$src/env.txt"
+          fi
+          bin=$(find "$src" -type f -exec grep -laP '\x00' {} +) || true
+          ext=$(find "$src" -type f \( -iname '*.elf' -o -iname '*.uf2' -o -iname '*.bin' -o -iname '*.hex' \
+            -o -iname '*.rom' -o -iname '*.zip' -o -iname '*.png' -o -iname '*.ppm' -o -iname '*.wav' \))
+          big=$(find "$src" -type f -size +4M)
+          if [ -n "$bin$ext$big" ]; then
+            echo "::error::the report holds what may not leave the runner: $(echo $bin $ext $big | wc -w) files"
+            exit 1
+          fi
+          if ! git clone -q --depth 1 "https://x-access-token:$T@github.com/13Z0/runs.git" "$RUNNER_TEMP/runs" 2> /dev/null; then
+            echo "::error::the token of this repository does not reach the private 13Z0/runs: the report stays on the runner"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/runs"
+          for _ in 1 2 3 4 5 6 7 8; do
+            dest="port-1320/$PORT_IN/$DAY"
+            n=2
+            while [ -e "$dest" ]; do dest="port-1320/$PORT_IN/$DAY-$n"; n=$((n + 1)); done
+            mkdir -p "$(dirname "$dest")"
+            cp -R "$src" "$dest"
+            git add -A "$dest"
+            printf '%s\n\n%s\n%s\n' \
+              "Port 1320: $PORT_IN $(basename "$dest"), patches ${FROM_IN:-0002} to ${TO_IN:-the last}${TC_PICK:+, toolchain $TC_PICK}" \
+              "The 1320 firmware of the port, level by level: sizes, heap, code in SRAM and the checks, no binaries." \
+              "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
+            git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
+            if git push -q origin HEAD:master 2> /dev/null; then
+              echo "report: 13Z0/runs, $dest"
+              exit 0
+            fi
+            sleep $((3 + RANDOM % 18))
+            git fetch -q origin master
+            git reset -q --hard FETCH_HEAD
+          done
+          echo "::error::the push to 13Z0/runs did not go through eight times"
+          exit 1
+
+      # results.tsv: a line per level - the build in column 4, sram_budget.py check in 15, check_ram_calls.py in 16
+      - name: Totals
+        if: always() && steps.dirs.outcome == 'success'
+        run: |
+          r=$RUNNER_TEMP/out
+          if [ ! -s "$r/report.md" ] || [ ! -s "$r/results.tsv" ]; then
+            echo "::error::no report: the build did not end"
+            exit 1
+          fi
+          verdict=$(grep -m1 '^\*\*' "$r/report.md" || true)
+          line=$(awk -F '\t' 'NR > 1 { n++; b += ($4 == "ok"); s += ($15 ~ /^ok/); c += ($16 ~ /^ok/) }
+            END { printf "levels %d: built %d, sram_budget.py check ok %d, check_ram_calls.py ok %d", n, b, s, c }' "$r/results.tsv")
+          echo "$line"
           echo "$verdict"
-          echo "$table"
-          rows=$(echo "$table" | awk -F '|' 'NR > 2 { gsub(/ /, "", $2); printf "%s: .text %s .data %s .bss %s, SRAM code %s, heap %s; ", $2, $4, $5, $6, $7, $8 }')
-          echo "::notice title=Sizes ${TC_PICK:-first row}::$rows"
+          { echo "$line"; echo; echo "$verdict"; } >> "$GITHUB_STEP_SUMMARY"
           case "$verdict" in
             '**All ok'*) ;;
             *) echo "::error::$verdict"; exit 1 ;;
