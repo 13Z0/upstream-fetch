@@ -1,0 +1,446 @@
+# Snapshot and mirror of the issues and pull requests of the upstreams of 13Z0 (upstream/repos.txt of the private
+# 13Z0/13Z0) on the standard runners of this public repository: they cost nothing, and the private repository has
+# started no job on a GitHub runner since 21.11.2026. The scripts are checked out from 13Z0/13Z0
+# (tools/upstream/fetch_parts.py, fetch_issues.py, mirror.py); the data and the full log go to the private
+# 13Z0/upstream-issues in one commit at the end. This log carries totals only: upstreams, requests, errors.
+#
+# Daily: the snapshot (fetch_issues.py - the daily review of 13Z0/13Z0 reads it) and the mirror of every upstream
+# (mirror.py, mode auto: incremental, a pass of everything with the comparison once a week) in parts side by side;
+# then the daily review starts in 13Z0/13Z0 (claude-api.yml). By hand: the snapshot alone (mirror empty) or the
+# mirror alone (mirror = all or fork names).
+#
+# The parts: every job computes its own from the same commits of 13Z0/13Z0 and 13Z0/upstream-issues and the same
+# moment, so no plan and no names pass through this run; a part hands its changes to the commit job as a diff,
+# encrypted with SYNC_TOKEN, since an artifact of a public repository can be downloaded by anyone. 5 parts by
+# default: a job makes about 2 500 requests an hour (pico-sdk: 416 in 596 s), the job token has 15 000 an hour
+# (probe 46262919892, 29.11.2026: x-ratelimit-limit 15000) - the rest is the snapshot's.
+#
+# Triggers: schedule and workflow_dispatch only - no pull_request, pull_request_target or issue_comment, so a pull
+# request from outside never runs here and never sees a secret. SYNC_TOKEN: a fine-grained token of aZ for 13Z0/13Z0
+# and 13Z0/upstream-issues only (Contents and Actions: read and write); the upstreams are read with the job's token.
+# GitHub turns off a schedule of a public repository after 60 days without activity in it («In a public repository,
+# scheduled workflows are automatically disabled when no repository activity has occurred in 60 days»,
+# https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows): every run commits
+# status.md here.
+name: Upstream fetch
+
+on:
+  schedule:
+    - cron: "33 2 * * *"
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Snapshot: fork names, space-separated (empty - all with a tracker)"
+        type: string
+        default: ""
+      mirror:
+        description: "Mirror: fork names, space-separated, or all; empty - no mirror, the snapshot only"
+        type: string
+        default: ""
+      mirror_mode:
+        description: "Mirror: auto - incremental, the pass of everything with the comparison once a week; full; verify"
+        type: choice
+        options: [auto, incremental, full, verify]
+        default: auto
+      mirror_minutes:
+        description: "Mirror: minutes a part may take; what it does not reach, the next run reads"
+        type: string
+        default: "300"
+      parts:
+        description: "Mirror: parts side by side"
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-fetch
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+      data: ${{ steps.what.outputs.data }}
+      log: ${{ steps.what.outputs.log }}
+      now: ${{ steps.what.outputs.now }}
+      snapshot: ${{ steps.what.outputs.snapshot }}
+      mirror: ${{ steps.what.outputs.mirror }}
+      parts: ${{ steps.what.outputs.parts }}
+      matrix: ${{ steps.what.outputs.matrix }}
+    steps:
+      - name: SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Data - 13Z0/upstream-issues
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/upstream-issues
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: data
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: What runs
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          MIRROR: ${{ inputs.mirror }}
+          PARTS: ${{ inputs.parts }}
+        run: |
+          set -f
+          now=$(date -u +%s)
+          {
+            echo "code=$(git -C code rev-parse HEAD)"
+            echo "data=$(git -C data rev-parse HEAD)"
+            echo "now=$now"
+            echo "log=logs/$(date -u -d "@$now" +%Y-%m-%d)-$GITHUB_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = schedule ]; then
+            snapshot=1 mirror=all
+          elif [ -z "$MIRROR" ]; then
+            snapshot=1 mirror=
+          else
+            snapshot=0 mirror=$MIRROR
+          fi
+          case "$PARTS" in ''|*[!0-9]*) PARTS=5 ;; esac
+          echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
+          echo "parts=$PARTS" >> "$GITHUB_OUTPUT"
+          if [ -n "$mirror" ]; then
+            names=
+            [ "$mirror" = all ] || names=$mirror
+            python3 -I code/tools/upstream/fetch_parts.py plan --parts "$PARTS" --now "$now" -o data $names
+            echo "mirror=1" >> "$GITHUB_OUTPUT"
+            echo "matrix=$(python3 -I code/tools/upstream/fetch_parts.py matrix --parts "$PARTS")" >> "$GITHUB_OUTPUT"
+          else
+            echo "mirror=0" >> "$GITHUB_OUTPUT"
+            echo 'matrix={"part":[1]}' >> "$GITHUB_OUTPUT"
+          fi
+          echo "snapshot: $snapshot, mirror: $([ -n "$mirror" ] && echo "$PARTS parts" || echo no)"
+
+  mirror:
+    name: Mirror ${{ matrix.part }}
+    needs: plan
+    if: needs.plan.outputs.mirror == '1'
+    runs-on: ubuntu-24.04
+    # A job of a GitHub runner lasts at most 6 hours; the mirror's own limit (mirror_minutes) is shorter, so what was
+    # read is packed in time.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ needs.plan.outputs.code }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Data - 13Z0/upstream-issues
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/upstream-issues
+          ref: ${{ needs.plan.outputs.data }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: data
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Mirror
+        id: run
+        env:
+          # The upstreams are read with the job's token: a fine-grained personal token is shown none of the mentions
+          # made from repositories outside its own (13Z0/13Z0 docs/upstream/snapshot-tools.md, 4.6).
+          GH_TOKEN: ${{ github.token }}
+          NAMES: ${{ github.event_name == 'workflow_dispatch' && inputs.mirror || 'all' }}
+          MODE: ${{ inputs.mirror_mode || 'auto' }}
+          MINUTES: ${{ inputs.mirror_minutes || '300' }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ needs.plan.outputs.parts }}
+          NOW: ${{ needs.plan.outputs.now }}
+          LOG: ${{ needs.plan.outputs.log }}
+        run: |
+          set -f
+          case "$NAMES" in all) NAMES= ;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=300 ;; esac
+          code=0
+          python3 -I code/tools/upstream/fetch_parts.py mirror --part "$PART" --parts "$PARTS" --now "$NOW" \
+            --mode "$MODE" --minutes "$MINUTES" -o data --log "data/$LOG" $NAMES || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Pack
+        if: always()
+        env:
+          KEY: ${{ secrets.SYNC_TOKEN }}
+        working-directory: data
+        run: |
+          git add -A
+          git reset -q -- mirror/README.md
+          git diff --cached --binary | zstd -q -10 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -md sha256 -pass env:KEY -out "$RUNNER_TEMP/part.bin"
+          echo "packed: $(stat -c %s "$RUNNER_TEMP/part.bin") bytes"
+
+      - name: Hand over
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mirror-${{ matrix.part }}
+          path: ${{ runner.temp }}/part.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Result
+        if: steps.run.outputs.code != '0'
+        run: |
+          echo "::error::mirror part ${{ matrix.part }}: code ${{ steps.run.outputs.code }} - an upstream failed or the comparison found a miss; the log is in 13Z0/upstream-issues"
+          exit 1
+
+  snapshot:
+    name: Snapshot
+    needs: plan
+    if: needs.plan.outputs.snapshot == '1'
+    runs-on: ubuntu-24.04
+    # 180: RetroArch, MAME, BizHawk and some 160 other trackers, thousands of requests and a wait for the rate limit of
+    # up to 30 minutes (fetch_issues.py).
+    timeout-minutes: 180
+    steps:
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ needs.plan.outputs.code }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Data - 13Z0/upstream-issues
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/upstream-issues
+          ref: ${{ needs.plan.outputs.data }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: data
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Snapshot
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOS: ${{ inputs.repos }}
+          LOG: ${{ needs.plan.outputs.log }}
+        run: |
+          set -f
+          code=0
+          python3 -I code/tools/upstream/fetch_parts.py snapshot -o data --log "data/$LOG" $REPOS || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Pack
+        if: always()
+        env:
+          KEY: ${{ secrets.SYNC_TOKEN }}
+        working-directory: data
+        run: |
+          git add -A -- . ':!mirror'
+          git diff --cached --binary | zstd -q -10 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -md sha256 -pass env:KEY -out "$RUNNER_TEMP/part.bin"
+          echo "packed: $(stat -c %s "$RUNNER_TEMP/part.bin") bytes"
+
+      - name: Hand over
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot
+          path: ${{ runner.temp }}/part.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Result
+        if: steps.run.outputs.code != '0'
+        run: |
+          echo "::error::snapshot: code ${{ steps.run.outputs.code }} - an upstream failed; the log is in 13Z0/upstream-issues"
+          exit 1
+
+  commit:
+    name: Commit
+    needs: [plan, mirror, snapshot]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: This repository
+        uses: actions/checkout@v7
+        with:
+          path: self
+          fetch-depth: 1
+
+      - name: Scripts - 13Z0/13Z0
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/13Z0
+          ref: ${{ needs.plan.outputs.code }}
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: code
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Data - 13Z0/upstream-issues
+        uses: actions/checkout@v7
+        with:
+          repository: 13Z0/upstream-issues
+          ref: master
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: data
+          fetch-depth: 1
+
+      - name: The parts
+        uses: actions/download-artifact@v7
+        with:
+          path: ${{ runner.temp }}/parts
+
+      - name: Apply
+        id: apply
+        env:
+          KEY: ${{ secrets.SYNC_TOKEN }}
+          LOG: ${{ needs.plan.outputs.log }}
+        working-directory: data
+        run: |
+          mkdir -p "$LOG"
+          n=0 bad=0
+          for f in "$RUNNER_TEMP"/parts/*/part.bin; do
+            [ -e "$f" ] || continue
+            part=$(basename "$(dirname "$f")")
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KEY -in "$f" \
+                | zstd -dq > "$RUNNER_TEMP/part.patch"; then
+              echo "$part: not decrypted" >> "$LOG/apply.log"
+              bad=$((bad + 1))
+              continue
+            fi
+            [ -s "$RUNNER_TEMP/part.patch" ] || continue
+            if git apply --index --whitespace=nowarn "$RUNNER_TEMP/part.patch" 2>> "$LOG/apply.log"; then
+              n=$((n + 1))
+            else
+              echo "$part: not applied" >> "$LOG/apply.log"
+              bad=$((bad + 1))
+            fi
+          done
+          echo "parts with changes applied: $n, failed: $bad"
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
+
+      # The GraphQL queries of the mirror against the schema GitHub publishes today (tools/upstream/gql_check.py,
+      # graphql-core of the lock tools/env/versions.tsv): a field that is gone or deprecated. Red at the end; the data
+      # is committed all the same. Its output - into the log of the run.
+      - name: GraphQL queries - by GitHub's schema
+        id: gql
+        if: needs.plan.outputs.mirror == '1'
+        env:
+          LOG: ${{ needs.plan.outputs.log }}
+        run: |
+          code=0
+          (
+            set -e
+            v=$(awk -F '\t' '$1 == "tool" && $2 == "graphql-core" { print $3 }' code/tools/env/versions.tsv)
+            [ -n "$v" ]
+            python3 -m venv "$RUNNER_TEMP/gql"
+            "$RUNNER_TEMP/gql/bin/python3" -m pip install -q --disable-pip-version-check --only-binary=:all: "graphql-core==$v"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/schema.graphql" \
+              https://raw.githubusercontent.com/github/docs/main/src/graphql/data/fpt/schema.docs.graphql
+            "$RUNNER_TEMP/gql/bin/python3" -I code/tools/upstream/gql_check.py "$RUNNER_TEMP/schema.graphql"
+          ) > "data/$LOG/gql.log" 2>&1 || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "GraphQL queries against the schema: code $code"
+
+      - name: Index and totals
+        env:
+          LOG: ${{ needs.plan.outputs.log }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 -I code/tools/upstream/fetch_parts.py finish -o data --log "data/$LOG" --status self/status.md \
+            --run "$RUN" --event "$EVENT"
+
+      - name: Commit the data
+        id: data
+        working-directory: data
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git -c user.name="Actions" -c user.email="github@13z0.com" commit -q -m "Upstream fetch: $(date -u +%Y-%m-%d), run $GITHUB_RUN_ID"
+          for i in 1 2 3; do
+            if git push -q origin HEAD:master; then
+              exit 0
+            fi
+            git pull --rebase -q origin master
+          done
+          exit 1
+
+      - name: Status here
+        if: always() && steps.apply.outcome == 'success'
+        working-directory: self
+        run: |
+          git add status.md
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name="Actions" -c user.email="github@13z0.com" commit -q -m "Status: $(date -u +%Y-%m-%d)"
+          for i in 1 2 3; do
+            if git push -q origin HEAD:master; then
+              exit 0
+            fi
+            git pull --rebase -q origin master
+          done
+          exit 1
+
+      # The daily review of the snapshot (13Z0/13Z0 claude-api.yml, task tools/api/tasks/upstream-digest.md) - after
+      # the daily snapshot, as it ran after the scheduled «Иссуес апстримов» of 13Z0/13Z0 before.
+      - name: Daily review in 13Z0/13Z0
+        if: github.event_name == 'schedule' && needs.snapshot.result == 'success' && steps.data.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          gh api repos/13Z0/13Z0/actions/workflows/claude-api.yml/dispatches -f ref=master \
+            -f 'inputs[task]=tools/api/tasks/upstream-digest.md' -f 'inputs[model]=opus' -f 'inputs[direct]=true'
+          echo "daily review started"
+
+      - name: Result
+        if: always() && (needs.mirror.result == 'failure' || needs.snapshot.result == 'failure' || steps.apply.outputs.bad != '0' || steps.gql.outputs.code != '0' && steps.gql.outputs.code != '')
+        run: |
+          echo "::error::mirror: ${{ needs.mirror.result }}, snapshot: ${{ needs.snapshot.result }}, parts not applied: ${{ steps.apply.outputs.bad }}, GraphQL check: ${{ steps.gql.outputs.code }} - the log is in 13Z0/upstream-issues"
+          exit 1
