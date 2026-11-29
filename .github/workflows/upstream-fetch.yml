@@ -443,7 +443,7 @@ jobs:
             if git push -q origin HEAD:master; then
               exit 0
             fi
-            git pull --rebase -q origin master
+            git -c user.name="Actions" -c user.email="github@13z0.com" pull --rebase -q origin master
           done
           exit 1
 
@@ -460,7 +460,7 @@ jobs:
             if git push -q origin HEAD:master; then
               exit 0
             fi
-            git pull --rebase -q origin master
+            git -c user.name="Actions" -c user.email="github@13z0.com" pull --rebase -q origin master
           done
           exit 1
 
