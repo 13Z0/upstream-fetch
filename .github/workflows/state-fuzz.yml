@@ -5,8 +5,8 @@
 # runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
 # (SYNC_TOKEN); the port's fork is public; the stand's compiler is the input compiler - gcc (GCC 16 of our own build,
 # the rule of 13Z0 «the compiler - the latest», what local-state-fuzz.yml of 13Z0/13Z0 takes), clang (clang 23) or
-# system (Ubuntu 24.04's GCC 13.3: every run before 30.11.2026 had it, and it is the default until a run with gcc
-# is green); it comes from the release «toolchains» of 13Z0/13Z0 in a step of its own, and the stand and the fuzzer
+# system (Ubuntu 24.04's GCC 13.3 - not in the lock, a comparison only; every run before 30.11.2026 had it, a mistake
+# of the workflow); the default is gcc. It comes from the release «toolchains» of 13Z0/13Z0 in a step of its own, and the stand and the fuzzer
 # run without the token. What a session's stand needs and may not leave it stays in the runner's work folder, the
 # state files too.
 #
@@ -38,9 +38,9 @@ on:
         required: false
         default: master
       compiler:
-        description: "The compiler of the host programs: system (Ubuntu's GCC 13.3), gcc (GCC 16, our own build) or clang (clang 23)"
+        description: "The compiler of the host programs: gcc (GCC 16, our own build - the lock's), clang (clang 23) or system (Ubuntu's GCC 13.3 - not the lock's, a comparison only)"
         required: false
-        default: system
+        default: gcc
 
 permissions:
   contents: read
@@ -70,7 +70,7 @@ jobs:
           stride=$(jq -r '.inputs.stride // "1"' "$GITHUB_EVENT_PATH")
           random=$(jq -r '.inputs.random // "0"' "$GITHUB_EVENT_PATH")
           branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
-          compiler=$(jq -r '.inputs.compiler // "system"' "$GITHUB_EVENT_PATH")
+          compiler=$(jq -r '.inputs.compiler // "gcc"' "$GITHUB_EVENT_PATH")
           case "$system" in
             md | sms) ;;
             *) echo "::error::system - md or sms"; exit 1 ;;
@@ -102,7 +102,7 @@ jobs:
             echo "SHA=$sha"
             echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
-          echo "system $system, session $N, stride $stride, random $random, compiler $compiler, commit $sha"
+          echo "system $system, session $N, stride $stride, random $random, compiler $compiler$([ "$compiler" != system ] || echo ' - NOT the lock'"'"'s, a comparison only'), commit $sha"
 
       # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
       # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml

@@ -3,9 +3,9 @@
 # runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
 # (SYNC_TOKEN); the forks the tests fetch are public; the Python of the lock (tools/env/setup.sh); the C compiler of
 # the tests' programs is the input compiler - gcc (GCC 16 of our own build, the rule of 13Z0 «the compiler - the
-# latest», what local-host-tests.yml of 13Z0/13Z0 takes), clang (clang 23) or system (Ubuntu 24.04's GCC 13.3, as
-# in the cloud of Claude: every run before 30.11.2026 had it, and it is the default until a whole run of the tests
-# with gcc is green on both machines). On arm64 a program under ASan is for gcc or clang: GCC 13 for aarch64 never
+# latest», what local-host-tests.yml of 13Z0/13Z0 takes), clang (clang 23) or system (Ubuntu 24.04's GCC 13.3 - not
+# in the lock, a comparison only; every run before 30.11.2026 had it, a mistake of the workflow); the default is
+# gcc. On arm64 a program under ASan is for gcc or clang: GCC 13 for aarch64 never
 # gives back the frames of ASan's fake stack (13Z0/13Z0 docs/fw/compilers.md, the stands of the host, item 4).
 #
 # This log is public, so it carries totals only: how many tests, how many ok, failed and skipped, and a hash of the
@@ -29,9 +29,9 @@ on:
         required: false
         default: master
       compiler:
-        description: "The compiler of the host programs: system (Ubuntu's GCC 13.3), gcc (GCC 16, our own build) or clang (clang 23)"
+        description: "The compiler of the host programs: gcc (GCC 16, our own build - the lock's), clang (clang 23) or system (Ubuntu's GCC 13.3 - not the lock's, a comparison only)"
         required: false
-        default: system
+        default: gcc
 
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
         run: |
           tests=$(jq -r '.inputs.tests // ""' "$GITHUB_EVENT_PATH")
           branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
-          compiler=$(jq -r '.inputs.compiler // "system"' "$GITHUB_EVENT_PATH")
+          compiler=$(jq -r '.inputs.compiler // "gcc"' "$GITHUB_EVENT_PATH")
           case "$tests" in
             '' | *[!a-z0-9_\ -]*) echo "::error::tests - names of tools/test_all.py, space-separated"; exit 1 ;;
           esac
@@ -96,7 +96,7 @@ jobs:
             echo "SHA=$sha"
             echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
-          echo "tests asked: $(echo $tests | wc -w), compiler $compiler, commit $sha"
+          echo "tests asked: $(echo $tests | wc -w), compiler $compiler$([ "$compiler" != system ] || echo ' - NOT the lock'"'"'s, a comparison only'), commit $sha"
 
       # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
       # the subject of a private commit has no place in this public log; the history since 28.10.2026 21:34, as
@@ -185,7 +185,7 @@ jobs:
             echo "13Z0: $(git -C code rev-parse --short HEAD)"
             echo "tests: $TESTS"
             echo "branch: $BRANCH"
-            echo "compiler: $FW_COMPILER"
+            echo "compiler: $FW_COMPILER$([ "$FW_COMPILER" != system ] || echo ' - NOT the lock'"'"'s (tools/toolchains/toolchains.tsv), a comparison only')"
             echo "arch: $ARCH, $(uname -m), $(python3 --version), $(cc --version | head -n 1)"
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$out/env.txt"
