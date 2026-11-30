@@ -1,9 +1,11 @@
 # Last run
 
-2026-11-30 11:19 UTC, workflow_dispatch, https://github.com/13Z0/upstream-fetch/actions/runs/46403454830.
+2026-11-30 12:40 UTC, schedule, https://github.com/13Z0/upstream-fetch/actions/runs/46414399873.
 
-- mirror 1/3: upstreams 1, requests 9570 (GraphQL 144, points 486), waited for the rate limit 2 s, errors 0, misses 0, 28 min
-- mirror 2/3: upstreams 1, requests 1401 (GraphQL 92, points 101), errors 0, misses 0, 6 min
-- mirror 3/3: upstreams 1, requests 1641 (GraphQL 25, points 43), errors 0, misses 0, 5 min
+- snapshot: upstreams 176, requests 3531, errors 0, 37 min
+- mirror 1/4: upstreams 108, requests 638 (GraphQL 13, points 103), errors 0, misses 0, 10 min
+- mirror 2/4: upstreams 1, requests 407 (GraphQL 1, points 1), errors 0, misses 0, 14 min
+- mirror 3/4: upstreams 104, requests 583 (GraphQL 7, points 61), errors 0, misses 0, 7 min
+- mirror 4/4: upstreams 109, requests 705 (GraphQL 9, points 72), errors 0, misses 0, 10 min
 
 Totals only; the data and the full log are in the private 13Z0/upstream-issues.
