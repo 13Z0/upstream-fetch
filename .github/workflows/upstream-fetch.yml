@@ -375,19 +375,24 @@ jobs:
           LOG: ${{ needs.plan.outputs.log }}
           MIRROR: ${{ needs.plan.outputs.mirror }}
           PARTS: ${{ needs.plan.outputs.parts }}
+          SNAP: ${{ needs.plan.outputs.snapshot }}
         working-directory: data
         run: |
           mkdir -p "$LOG"
-          n=0 bad=0 found=0
+          n=0 bad=0 found=0 mparts=0
           # Every part.bin under parts/, and as many as there are parts: a run of one part applied none - its one
           # artifact (2 131 600 bytes packed, run 46366923494, 30.11.2026) was not where the glob parts/*/part.bin
           # looked, and the loop skipped it in silence (actions/download-artifact: «When downloading a single artifact
           # (by name or ID), it will always be extracted directly to the specified path»). The size of each part's
-          # changes goes into apply.log.
+          # changes goes into apply.log. The parts counted are the mirror's (mirror-K); the snapshot is one more
+          # artifact (run 46414399873, 30.11.2026: «parts found: 5 of 4», every one applied).
           while IFS= read -r f; do
             found=$((found + 1))
             part=$(basename "$(dirname "$f")")
-            [ "$part" != parts ] || part=mirror-1
+            if [ "$part" = parts ]; then
+              if [ "$MIRROR" = 1 ]; then part=mirror-1; else part=snapshot; fi
+            fi
+            case "$part" in mirror-*) mparts=$((mparts + 1)) ;; esac
             if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KEY -in "$f" \
                 | zstd -dq > "$RUNNER_TEMP/part.patch"; then
               echo "$part: not decrypted" >> "$LOG/apply.log"
@@ -403,8 +408,8 @@ jobs:
               bad=$((bad + 1))
             fi
           done < <(find "$RUNNER_TEMP/parts" -type f -name part.bin 2>/dev/null | sort)
-          if [ "$MIRROR" = 1 ] && [ "$found" != "$PARTS" ]; then
-            echo "parts found: $found of $PARTS" >> "$LOG/apply.log"
+          if [ "$MIRROR" = 1 ] && [ "$mparts" != "$PARTS" ]; then
+            echo "parts of the mirror found: $mparts of $PARTS" >> "$LOG/apply.log"
             bad=$((bad + 1))
           fi
           echo "parts found: $found, with changes applied: $n, failed: $bad"
