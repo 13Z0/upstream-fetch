@@ -373,19 +373,28 @@ jobs:
         env:
           KEY: ${{ secrets.SYNC_TOKEN }}
           LOG: ${{ needs.plan.outputs.log }}
+          MIRROR: ${{ needs.plan.outputs.mirror }}
+          PARTS: ${{ needs.plan.outputs.parts }}
         working-directory: data
         run: |
           mkdir -p "$LOG"
-          n=0 bad=0
-          for f in "$RUNNER_TEMP"/parts/*/part.bin; do
-            [ -e "$f" ] || continue
+          n=0 bad=0 found=0
+          # Every part.bin under parts/, and as many as there are parts: a run of one part applied none - its one
+          # artifact (2 131 600 bytes packed, run 46366923494, 30.11.2026) was not where the glob parts/*/part.bin
+          # looked, and the loop skipped it in silence (actions/download-artifact: «When downloading a single artifact
+          # (by name or ID), it will always be extracted directly to the specified path»). The size of each part's
+          # changes goes into apply.log.
+          while IFS= read -r f; do
+            found=$((found + 1))
             part=$(basename "$(dirname "$f")")
+            [ "$part" != parts ] || part=mirror-1
             if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:KEY -in "$f" \
                 | zstd -dq > "$RUNNER_TEMP/part.patch"; then
               echo "$part: not decrypted" >> "$LOG/apply.log"
               bad=$((bad + 1))
               continue
             fi
+            echo "$part: $(stat -c %s "$RUNNER_TEMP/part.patch") bytes of changes" >> "$LOG/apply.log"
             [ -s "$RUNNER_TEMP/part.patch" ] || continue
             if git apply --index --whitespace=nowarn "$RUNNER_TEMP/part.patch" 2>> "$LOG/apply.log"; then
               n=$((n + 1))
@@ -393,8 +402,12 @@ jobs:
               echo "$part: not applied" >> "$LOG/apply.log"
               bad=$((bad + 1))
             fi
-          done
-          echo "parts with changes applied: $n, failed: $bad"
+          done < <(find "$RUNNER_TEMP/parts" -type f -name part.bin 2>/dev/null | sort)
+          if [ "$MIRROR" = 1 ] && [ "$found" != "$PARTS" ]; then
+            echo "parts found: $found of $PARTS" >> "$LOG/apply.log"
+            bad=$((bad + 1))
+          fi
+          echo "parts found: $found, with changes applied: $n, failed: $bad"
           echo "bad=$bad" >> "$GITHUB_OUTPUT"
 
       # The GraphQL queries of the mirror against the schema GitHub publishes today (tools/upstream/gql_check.py,
