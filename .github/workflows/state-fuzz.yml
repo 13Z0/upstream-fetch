@@ -3,7 +3,10 @@
 # and UBSan, then the fuzzer of the session: each file is a state with one field at a bound, loaded and played), on
 # the standard runners of this public repository - 4 CPUs, free - while no job of 13Z0/13Z0 starts on a GitHub
 # runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
-# (SYNC_TOKEN); the port's fork is public; the C compiler is Ubuntu 24.04's (GCC 13.3), and the stand and the fuzzer
+# (SYNC_TOKEN); the port's fork is public; the stand's compiler is the input compiler - gcc (GCC 16 of our own build,
+# the rule of 13Z0 «the compiler - the latest», what local-state-fuzz.yml of 13Z0/13Z0 takes), clang (clang 23) or
+# system (Ubuntu 24.04's GCC 13.3: every run before 30.11.2026 had it, and it is the default until a run with gcc
+# is green); it comes from the release «toolchains» of 13Z0/13Z0 in a step of its own, and the stand and the fuzzer
 # run without the token. What a session's stand needs and may not leave it stays in the runner's work folder, the
 # state files too.
 #
@@ -12,7 +15,7 @@
 # 13Z0/runs, state-fuzz-free/<day>-<run>/<system>-<session>/ (its clone in 13Z0/13Z0 - data/local/).
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
-#   gh api repos/13Z0/upstream-fetch/actions/workflows/state-fuzz.yml/dispatches -f ref=master -f 'inputs[system]=md' -f 'inputs[branch]=master'
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/state-fuzz.yml/dispatches -f ref=master -f 'inputs[system]=md' -f 'inputs[branch]=master' -f 'inputs[compiler]=gcc'
 name: State fuzz
 
 on:
@@ -34,6 +37,10 @@ on:
         description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
         required: false
         default: master
+      compiler:
+        description: "The compiler of the host programs: system (Ubuntu's GCC 13.3), gcc (GCC 16, our own build) or clang (clang 23)"
+        required: false
+        default: system
 
 permissions:
   contents: read
@@ -63,9 +70,14 @@ jobs:
           stride=$(jq -r '.inputs.stride // "1"' "$GITHUB_EVENT_PATH")
           random=$(jq -r '.inputs.random // "0"' "$GITHUB_EVENT_PATH")
           branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          compiler=$(jq -r '.inputs.compiler // "system"' "$GITHUB_EVENT_PATH")
           case "$system" in
             md | sms) ;;
             *) echo "::error::system - md or sms"; exit 1 ;;
+          esac
+          case "$compiler" in
+            system | gcc | clang) ;;
+            *) echo "::error::compiler - system, gcc or clang"; exit 1 ;;
           esac
           case "$stride$random" in
             '' | *[!0-9]*) echo "::error::stride and random - numbers"; exit 1 ;;
@@ -86,10 +98,11 @@ jobs:
             echo "SYSTEM=$system"
             echo "STRIDE=$stride"
             echo "RANDOM_N=$random"
+            echo "SF_COMPILER=$compiler"
             echo "SHA=$sha"
             echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
-          echo "system $system, session $N, stride $stride, random $random, commit $sha"
+          echo "system $system, session $N, stride $stride, random $random, compiler $compiler, commit $sha"
 
       # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
       # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml
@@ -122,10 +135,25 @@ jobs:
           command -v ninja > /dev/null || { sudo apt-get update -q > /dev/null && sudo apt-get install -y -q ninja-build > /dev/null; }
           echo "cores: $(nproc), $(cc --version | head -n 1)"
 
+      # the stand's compiler when it is not Ubuntu's: the row gcc or llvm of tools/toolchains/toolchains.tsv, from the
+      # release «toolchains» of 13Z0/13Z0 (gh needs the token) into the folder the scripts take it from (WORK/tools:
+      # pick_compilers of tools/local/common.sh asks tools/toolchains/host_cc.sh for it again and finds it there with
+      # no token). A run asked for a compiler that did not come stops here: pick_compilers would go on with Ubuntu's
+      - name: Compiler
+        if: env.SF_COMPILER != 'system'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if ! w=$(sh code/tools/toolchains/host_cc.sh "$SF_COMPILER" "$RUNNER_TEMP/work/tools" 2> "$RUNNER_TEMP/cc.log"); then
+            echo "::error::the stand's compiler did not come: $(grep -c . "$RUNNER_TEMP/cc.log") lines of errors"
+            exit 1
+          fi
+          echo "compiler: $("$w/cc" --version | head -n 1)"
+
       # state_fuzz.sh ends with 0 when its report is written - a failed file is FAIL in report.md
       - name: Fuzz
         run: |
-          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out" JOBS="$(nproc)" STAND_CC=system STRIDE RANDOM_N
+          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out" JOBS="$(nproc)" STAND_CC="$SF_COMPILER" STRIDE RANDOM_N
           mkdir -p "$OUT"
           code=0
           sh code/tools/local/state_fuzz.sh "$SYSTEM" "$SESSION" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?

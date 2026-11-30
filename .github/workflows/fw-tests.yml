@@ -1,8 +1,12 @@
 # The host tests of the 13Z0 firmware (tools/test_all.py of the private 13Z0/13Z0) on x64 and on arm64, on the
 # standard runners of this public repository - 4 CPUs, 16 GB, free - while no job of 13Z0/13Z0 starts on a GitHub
 # runner (the spending limit, since 21.11.2026). The scripts are checked out from 13Z0/13Z0 at the branch asked for
-# (SYNC_TOKEN); the forks the tests fetch are public; the Python of the lock (tools/env/setup.sh) and the C compiler
-# of Ubuntu 24.04 (GCC 13.3), as in the cloud of Claude.
+# (SYNC_TOKEN); the forks the tests fetch are public; the Python of the lock (tools/env/setup.sh); the C compiler of
+# the tests' programs is the input compiler - gcc (GCC 16 of our own build, the rule of 13Z0 «the compiler - the
+# latest», what local-host-tests.yml of 13Z0/13Z0 takes), clang (clang 23) or system (Ubuntu 24.04's GCC 13.3, as
+# in the cloud of Claude: every run before 30.11.2026 had it, and it is the default until a whole run of the tests
+# with gcc is green on both machines). On arm64 a program under ASan is for gcc or clang: GCC 13 for aarch64 never
+# gives back the frames of ASan's fake stack (13Z0/13Z0 docs/fw/compilers.md, the stands of the host, item 4).
 #
 # This log is public, so it carries totals only: how many tests, how many ok, failed and skipped, and a hash of the
 # lines; the names of the tests and of the branch are read from the event and masked. The lines - a test's name, ok
@@ -11,7 +15,7 @@
 # depend on the machine), which the hashes show here.
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
-#   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=<names of tools/test_all.py>' -f 'inputs[branch]=master'
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/fw-tests.yml/dispatches -f ref=master -f 'inputs[tests]=<names of tools/test_all.py>' -f 'inputs[branch]=master' -f 'inputs[compiler]=gcc'
 name: Firmware tests
 
 on:
@@ -24,6 +28,10 @@ on:
         description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
         required: false
         default: master
+      compiler:
+        description: "The compiler of the host programs: system (Ubuntu's GCC 13.3), gcc (GCC 16, our own build) or clang (clang 23)"
+        required: false
+        default: system
 
 permissions:
   contents: read
@@ -58,8 +66,13 @@ jobs:
         run: |
           tests=$(jq -r '.inputs.tests // ""' "$GITHUB_EVENT_PATH")
           branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          compiler=$(jq -r '.inputs.compiler // "system"' "$GITHUB_EVENT_PATH")
           case "$tests" in
             '' | *[!a-z0-9_\ -]*) echo "::error::tests - names of tools/test_all.py, space-separated"; exit 1 ;;
+          esac
+          case "$compiler" in
+            system | gcc | clang) ;;
+            *) echo "::error::compiler - system, gcc or clang"; exit 1 ;;
           esac
           case "$branch" in
             '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
@@ -79,10 +92,11 @@ jobs:
           {
             echo "TESTS=$tests"
             echo "BRANCH=$branch"
+            echo "FW_COMPILER=$compiler"
             echo "SHA=$sha"
             echo "DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
-          echo "tests asked: $(echo $tests | wc -w), commit $sha"
+          echo "tests asked: $(echo $tests | wc -w), compiler $compiler, commit $sha"
 
       # by its commit and quietly: actions/checkout of a commit prints «HEAD is now at <commit> <subject>», and
       # the subject of a private commit has no place in this public log; the history since 28.10.2026 21:34, as
@@ -124,6 +138,22 @@ jobs:
           fi
           dirname "$py" >> "$GITHUB_PATH"
 
+      # the compiler of the tests' programs when it is not Ubuntu's: the row gcc or llvm of
+      # tools/toolchains/toolchains.tsv, from the release «toolchains» of 13Z0/13Z0 (gh needs the token), with the
+      # names the tests call - cc, gcc, c++, g++, cpp - at the front of PATH (tools/toolchains/host_cc.sh, as
+      # tools/local/host_tests.sh does); the tests run without the token
+      - name: Compiler
+        if: env.FW_COMPILER != 'system'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if ! w=$(sh code/tools/toolchains/host_cc.sh "$FW_COMPILER" "$RUNNER_TEMP/tools" 2> "$RUNNER_TEMP/cc.log"); then
+            echo "::error::the compiler did not come: $(grep -c . "$RUNNER_TEMP/cc.log") lines of errors"
+            exit 1
+          fi
+          echo "$w" >> "$GITHUB_PATH"
+          echo "compiler: $("$w/cc" --version | head -n 1)"
+
       # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
       # for each test, «-- <name> пропущен: ...» for a skipped one; the lines - the name, the result and the last line,
       # without the seconds, so the two machines can be compared - go to the private 13Z0/runs, here - their counts
@@ -155,6 +185,7 @@ jobs:
             echo "13Z0: $(git -C code rev-parse --short HEAD)"
             echo "tests: $TESTS"
             echo "branch: $BRANCH"
+            echo "compiler: $FW_COMPILER"
             echo "arch: $ARCH, $(uname -m), $(python3 --version), $(cc --version | head -n 1)"
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$out/env.txt"
