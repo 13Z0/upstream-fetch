@@ -165,6 +165,9 @@ jobs:
           out=$RUNNER_TEMP/out/$ARCH
           mkdir -p "$out"
           fail=0
+          # the compiler's kind for tools/test_all.py: gcc or clang is first in PATH already (the step Compiler), and
+          # system keeps Ubuntu's - test_all.py would fetch the lock's itself otherwise, here without the token
+          export STAND_CC="$FW_COMPILER"
           : > "$out/lines.txt"
           for t in $TESTS; do
             code=0
