@@ -86,6 +86,13 @@ jobs:
           case "$only" in
             '' | *[!a-z0-9_\ -]*) echo "::error::only - words of tools/test_all.py, space-separated"; exit 1 ;;
           esac
+          # a word that starts with - is an option to tools/test_all.py's argparse: the run would end with exit 2 and no
+          # test (30.11.2026, run 46384443520: «-mutants»)
+          for x in $only; do
+            case "$x" in
+              -*) echo "::error::only - a word may not start with -"; exit 1 ;;
+            esac
+          done
           case "$mode" in
             quick | full) ;;
             *) echo "::error::mode - quick or full"; exit 1 ;;

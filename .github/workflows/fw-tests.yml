@@ -70,6 +70,12 @@ jobs:
           case "$tests" in
             '' | *[!a-z0-9_\ -]*) echo "::error::tests - names of tools/test_all.py, space-separated"; exit 1 ;;
           esac
+          # a word that starts with - is an option to tools/test_all.py's argparse, not a test
+          for x in $tests; do
+            case "$x" in
+              -*) echo "::error::tests - a name may not start with -"; exit 1 ;;
+            esac
+          done
           case "$compiler" in
             system | gcc | clang) ;;
             *) echo "::error::compiler - system, gcc or clang"; exit 1 ;;
