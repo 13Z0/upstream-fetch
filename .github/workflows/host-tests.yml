@@ -3,10 +3,17 @@
 # tools/test_all.py, quick or full, with the --only words asked for) on x64 and on arm64, on the standard runners of
 # this public repository - 4 CPUs, free - while no job of 13Z0/13Z0 starts on a GitHub runner (the spending limit,
 # since 21.11.2026). fw-tests.yml beside it runs the tests that need no stand. The scripts are checked out from
-# 13Z0/13Z0 at the branch asked for (SYNC_TOKEN); the forks the stands are built from are public; the C compiler is
-# Ubuntu 24.04's (GCC 13.3) and the Python the lock's (tools/env/setup.sh), as in fw-tests.yml; the ARM toolchain of
-# the M33 tests comes from the release «toolchains» of 13Z0/13Z0 in a step of its own, and the stands and the tests
-# run without the token. What a stand needs and may not leave it stays in the runner's work folder.
+# 13Z0/13Z0 at the branch asked for (SYNC_TOKEN); the forks the stands are built from are public; the Python is the
+# lock's (tools/env/setup.sh), as in fw-tests.yml; the ARM toolchain of the M33 tests and the stands' compiler come
+# from the release «toolchains» of 13Z0/13Z0 in a step of their own, and the stands and the tests run without the
+# token. What a stand needs and may not leave it stays in the runner's work folder.
+#
+# The stands' compiler - the input compiler, as in local-host-tests.yml of 13Z0/13Z0: gcc - GCC 16 of our own build
+# (the rule of 13Z0 «the compiler - the latest»), clang - clang 23, system - Ubuntu 24.04's GCC 13.3. On arm64 the
+# stands under ASan are for gcc or clang: GCC 13 for aarch64 never gives back the frames of ASan's fake stack, a
+# stand built by it runs 5-12 times slower than on x64, and the check of the lz4 patches does not end (13Z0/13Z0
+# docs/fw/compilers.md, the stands of the host, item 4). The default is system until a whole run with gcc is green
+# on both machines (30.11.2026: every run before had Ubuntu's compiler).
 #
 # This log is public, so it carries totals only: how many tests, how many ok, failed and skipped, and a hash of the
 # lines; the --only words and the branch are read from the event and masked. The lines - a test's name, ok or the
@@ -15,7 +22,7 @@
 # arm64 must be the same (a result may not depend on the machine), which the hashes show here.
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
-#   gh api repos/13Z0/upstream-fetch/actions/workflows/host-tests.yml/dispatches -f ref=master -f 'inputs[only]=md- mcd13-' -f 'inputs[mode]=quick' -f 'inputs[branch]=master'
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/host-tests.yml/dispatches -f ref=master -f 'inputs[only]=md- mcd13-' -f 'inputs[mode]=quick' -f 'inputs[branch]=master' -f 'inputs[compiler]=gcc'
 # only=all runs every test of the mode (quick: the whole suite of tools/test_all.py, as local-host-tests.yml of 13Z0/13Z0).
 name: Host tests
 
@@ -33,6 +40,10 @@ on:
         description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
         required: false
         default: master
+      compiler:
+        description: "The stands' compiler: system (Ubuntu's GCC 13.3), gcc (GCC 16, our own build) or clang (clang 23)"
+        required: false
+        default: system
 
 permissions:
   contents: read
@@ -70,6 +81,7 @@ jobs:
           only=$(jq -r '.inputs.only // ""' "$GITHUB_EVENT_PATH")
           mode=$(jq -r '.inputs.mode // "quick"' "$GITHUB_EVENT_PATH")
           branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          compiler=$(jq -r '.inputs.compiler // "system"' "$GITHUB_EVENT_PATH")
           case "$only" in
             '' | *[!a-z0-9_\ -]*) echo "::error::only - words of tools/test_all.py, space-separated"; exit 1 ;;
           esac
@@ -79,6 +91,10 @@ jobs:
           esac
           case "$branch" in
             '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          case "$compiler" in
+            system | gcc | clang) ;;
+            *) echo "::error::compiler - system, gcc or clang"; exit 1 ;;
           esac
           if [ -z "$T" ]; then
             echo "::error::no SYNC_TOKEN secret"
@@ -99,10 +115,11 @@ jobs:
             echo "HT_ONLY=$only"
             echo "HT_MODE=$mode"
             echo "HT_BRANCH=$branch"
+            echo "HT_COMPILER=$compiler"
             echo "HT_SHA=$sha"
             echo "HT_DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
-          echo "words asked: $(echo $only | wc -w), mode $mode, commit $sha"
+          echo "words asked: $(echo $only | wc -w), mode $mode, compiler $compiler, commit $sha"
 
       # The commit is fetched and checked out by git itself, quietly: actions/checkout of a commit prints
       # «HEAD is now at <commit> <subject>» - the subject of a private commit in this public log (as fw-tests.yml
@@ -150,7 +167,9 @@ jobs:
 
       # the ARM toolchain of the M33 tests, from the release «toolchains» of 13Z0/13Z0 (a private repository: gh needs
       # the token) into the folder the scripts take it from (WORK/tools), so the tests themselves need no token;
-      # without it those tests are skipped, and say so in their lines
+      # without it those tests are skipped, and say so in their lines. The stands' compiler, when it is not
+      # Ubuntu's, comes the same way (tools/toolchains/host_cc.sh: the row gcc or llvm of toolchains.tsv with the
+      # names the stands call); a run asked for a compiler that did not come stops here - it would be another run
       - name: Toolchain
         env:
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
@@ -167,6 +186,14 @@ jobs:
           else
             echo "::warning::qpdf did not come: the test that needs it fails or is skipped"
           fi
+          if [ "$HT_COMPILER" != system ]; then
+            if w=$(sh code/tools/toolchains/host_cc.sh "$HT_COMPILER" "$RUNNER_TEMP/work/tools" 2>> "$RUNNER_TEMP/fetch.log"); then
+              echo "compiler: came, $("$w/cc" --version | head -n 1)"
+            else
+              echo "::error::the stands' compiler did not come ($(grep -c . "$RUNNER_TEMP/fetch.log") lines of errors)"
+              exit 1
+            fi
+          fi
 
       # test_all.py prints «-- <name> <command>» and then «   ok за N с: <last line>» (or the error instead of ok)
       # for each test, «-- <name> пропущен: ...» for a skipped one; the lines - the name, the result and the last line,
@@ -182,7 +209,7 @@ jobs:
           [ "$HT_MODE" != full ] || export TEST_TIMEOUT=19800
           mkdir -p "$OUT"
           code=0
-          sh code/tools/local/host_tests.sh system "$HT_MODE" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          sh code/tools/local/host_tests.sh "$HT_COMPILER" "$HT_MODE" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
           log=$WORK/runs/test_all.log
           lines=
           [ ! -s "$log" ] || lines=$(awk '
@@ -197,7 +224,7 @@ jobs:
           hash=$(sha256sum < "$OUT/lines.txt" | cut -c1-16)
           {
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "only: $HT_ONLY, mode: $HT_MODE, branch: $HT_BRANCH"
+            echo "only: $HT_ONLY, mode: $HT_MODE, branch: $HT_BRANCH, compiler: $HT_COMPILER"
             echo "arch: $HT_ARCH, $(uname -m), $(nproc) CPUs"
           } >> "$OUT/env.txt"
           line="tests $n: ok $ok, failed $((n - ok - skipped)), skipped $skipped; lines $hash"
