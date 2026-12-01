@@ -12,18 +12,17 @@
 #           13Z0/upstream-issues (ledger/, the full output - logs/<day>-<run>/ledger.txt); the SQLite bases, one per
 #           upstream and index.db - assets of the release ledger-db there, only the bases whose bytes changed.
 #
-# Daily, hours after «Upstream fetch» (02:33 UTC; its weekly pass of everything ends before 09:30), so the ledger
-# is made of the day's mirror. By hand: tests only, or all - after a mirror pass started by hand, press it then.
+# No schedule (aZ, 01.12.2026, 08:51: «да вручную будем запускать, авто запуски убери»): «Upstream fetch» starts it
+# at the end of a run with a mirror (its input ledger, ticked by default), so the ledger is made of the new mirror.
+# By hand: tests only, or all - after a mirror pass run with ledger unticked, press it then.
 # The job has a concurrency group of its own, not the fetch's: a group keeps one pending run, so a ledger queued
 # behind a running fetch would cancel a fetch queued there, and the other way round. A ledger beside a running
 # fetch does no harm: they touch different files of the data, and the push is retried over a rebase.
 #
-# Triggers: schedule and workflow_dispatch only, as everywhere in this repository. This log carries totals only.
+# Trigger: workflow_dispatch only, as everywhere in this repository. This log carries totals only.
 name: Ledger
 
 on:
-  schedule:
-    - cron: "13 10 * * *"
   workflow_dispatch:
     inputs:
       what:
@@ -149,7 +148,7 @@ jobs:
   ledger:
     name: Ledger
     needs: [tests, same]
-    if: github.event_name == 'schedule' || inputs.what == 'all'
+    if: inputs.what == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     concurrency:
