@@ -68,4 +68,6 @@ jobs:
           if gh api repos/13Z0/upstream-issues/commits/master --jq '"13Z0/upstream-issues master: " + .sha[0:7]'; then :; else fail=1; fi
           if gh api repos/13Z0/13Z0/actions/workflows/claude-api.yml --jq '"13Z0/13Z0 claude-api.yml: " + .state'; then :; else fail=1; fi
           gh api rate_limit --jq '"SYNC_TOKEN REST: limit \(.resources.core.limit), remaining \(.resources.core.remaining)"'
+          # the media repository of the NES catalog: the Internet Archive job puts its ZIPs into its releases
+          if gh api repos/13Z0/nes-media --jq '"13Z0/nes-media: push \(.permissions.push)"'; then :; else fail=1; fi
           exit $fail
