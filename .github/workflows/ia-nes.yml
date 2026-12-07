@@ -1,0 +1,142 @@
+# The Internet Archive's items about the NES, the Famicom and the Famicom Disk System for the 13Z0 game catalog
+# (task 254 of the private 13Z0/13Z0) - shards 0-15 of 24 on the standard runners of this public repository, free;
+# shards 16-23 run on the Oracle VMs of 13Z0 (ia-nes-vm.yml of 13Z0/13Z0). The script - tools/testroms/ia.py of
+# 13Z0/13Z0 at its master, fetched by quiet git (SYNC_TOKEN); the list ITEMS-ia.tsv.gz and the shards' states - the
+# release ia-index of the private 13Z0/nes-media; the files - ZIPs of 1900 MiB (a bigger file - raw parts) in its
+# releases ia-<kind>, every file checked by its MD5 and SHA-1. ROM sets are not in the list (they go to the private
+# 13Z0/testroms by a run of their own), and a ROM file of another item is not taken.
+#
+# This log is public, so it carries totals only: files, bytes, items, retries, the exit. The whole log of ia.py -
+# items and files - goes to the private release ia-index as LOG-ia-<shard>.txt.gz. A run downloads for --minutes
+# (a file that would not end by then is left for the next run to begin with); a shard with more left dispatches
+# its next run itself (GITHUB_TOKEN may dispatch a workflow), one run of a shard at a time (concurrency). The
+# Archive refusing (429 or 503 for more than half an hour) or GitHub failing ends the shard's chain: the next run -
+# from a chat, after a look at the shard's log.
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/ia-nes.yml/dispatches -f ref=master -f 'inputs[shards]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]'
+name: Internet Archive - NES
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "The shards, a JSON list of numbers: [0,1,2,…,15]"
+        required: true
+        default: "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"
+      of:
+        description: "Shards in all (16-23 - the Oracle VMs of 13Z0)"
+        required: false
+        default: "24"
+      minutes:
+        description: "Minutes of downloading in a run (the job's limit is 350)"
+        required: false
+        default: "320"
+      conns:
+        description: "Connections to the Archive for a big file"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+  actions: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  shard:
+    name: Shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    concurrency:
+      group: ia-nes-${{ matrix.shard }}
+      cancel-in-progress: false
+    env:
+      IA_K: ${{ matrix.shard }}
+      IA_OF: ${{ inputs.of }}
+      IA_MIN: ${{ inputs.minutes }}
+      IA_CONNS: ${{ inputs.conns }}
+    steps:
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          for v in "$IA_K" "$IA_OF" "$IA_MIN" "$IA_CONNS"; do
+            case "$v" in
+              '' | *[!0-9]*) echo "::error::the inputs are numbers"; exit 1 ;;
+            esac
+          done
+          if [ "$IA_K" -ge "$IA_OF" ] || [ "$IA_MIN" -gt 330 ] || [ "$IA_CONNS" -lt 1 ] || [ "$IA_CONNS" -gt 16 ]; then
+            echo "::error::shard < of, minutes <= 330, conns 1-16"
+            exit 1
+          fi
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+          if ! sha=$(GH_TOKEN="$T" gh api repos/13Z0/13Z0/git/ref/heads/master --jq .object.sha 2> /dev/null); then
+            echo "::error::SYNC_TOKEN does not reach 13Z0/13Z0"
+            exit 1
+          fi
+          if ! GH_TOKEN="$T" gh api repos/13Z0/nes-media --jq .permissions.push 2> /dev/null | grep -qx true; then
+            echo "::error::SYNC_TOKEN may not write to 13Z0/nes-media"
+            exit 1
+          fi
+          echo "IA_SHA=$sha" >> "$GITHUB_ENV"
+          echo "shard $IA_K of $IA_OF, $IA_MIN minutes, $IA_CONNS connections; $(df -BG --output=avail "$RUNNER_TEMP" | tail -1 | tr -dc 0-9) GB free"
+
+      # Quiet git, as host-tests.yml: actions/checkout of a commit prints the subject of a private commit.
+      - name: Scripts - 13Z0/13Z0
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          git init -q code
+          git -C code fetch -q --no-tags --shallow-since='2026-10-28 21:34 +0100' "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$IA_SHA"
+          git -C code checkout -q FETCH_HEAD
+          python3 -I code/tools/testroms/ia.py --selftest
+
+      - name: Download
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          set +e
+          k=$(printf %02d "$IA_K")
+          log="$RUNNER_TEMP/LOG-ia-$k.txt"
+          {
+            python3 -I code/tools/testroms/ia.py get --release ia-index --name ITEMS-ia.tsv.gz --out "$RUNNER_TEMP/ITEMS-ia.tsv.gz" &&
+              python3 -I code/tools/testroms/ia.py fetch --items "$RUNNER_TEMP/ITEMS-ia.tsv.gz" --shards "$IA_K" \
+                --of "$IA_OF" --work "$RUNNER_TEMP/work" --minutes "$IA_MIN" --conns "$IA_CONNS" --min-free-gb 8
+          } > "$log" 2>&1
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          last=$(tail -n 1 "$log")
+          case "$last" in
+            "shards "*) echo "$last" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "shard $IA_K: ia.py ended with $rc" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+          esac
+          gzip -9 -f "$log"
+          python3 -I code/tools/testroms/ia.py put --release ia-index --replace "$log.gz" > /dev/null 2>&1 ||
+            echo "the log of the shard did not go up"
+          case "$rc" in
+            0) echo "shard $IA_K: done" ;;
+            10) echo "shard $IA_K: more left" ;;
+            1) echo "::warning::shard $IA_K: the Archive refused - the chain stops, the state is saved" ;;
+            *) echo "::warning::shard $IA_K: failed ($rc) - the chain stops" ;;
+          esac
+          exit 0
+
+      - name: The next run of the shard
+        if: steps.fetch.outputs.rc == '10'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ia-nes.yml/dispatches" -f ref=master \
+            -f "inputs[shards]=[$IA_K]" -f "inputs[of]=$IA_OF" -f "inputs[minutes]=$IA_MIN" -f "inputs[conns]=$IA_CONNS"
+          echo "shard $IA_K: the next run is dispatched"
