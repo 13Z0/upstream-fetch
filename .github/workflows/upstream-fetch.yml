@@ -200,6 +200,9 @@ jobs:
           # The upstreams are read with the job's token: a fine-grained personal token is shown none of the mentions
           # made from repositories outside its own (13Z0/13Z0 docs/upstream/snapshot-tools.md, 4.6).
           GH_TOKEN: ${{ github.token }}
+          # The comments of a GitLab outside GitHub are closed without a login (voidpoint.io: 401): the token of the
+          # secret aZ sets himself; no secret - empty, the comments are not taken and the state says so.
+          VOIDPOINT_TOKEN: ${{ secrets.VOIDPOINT_TOKEN }}
           EVENT: ${{ github.event_name }}
           MODE: ${{ inputs.mirror_mode || 'auto' }}
           MINUTES: ${{ inputs.mirror_minutes || '300' }}

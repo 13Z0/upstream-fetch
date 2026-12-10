@@ -91,7 +91,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           fail=0 all=
-          for t in test_ledger test_ledger_db test_reading; do
+          for t in test_ledger test_ledger_db test_reading test_trackers; do
             code=0
             python3 -I "code/tools/upstream/$t.py" > "$RUNNER_TEMP/$t.txt" 2>&1 || code=$?
             # only the line of totals goes to this log: «name: N из M ...»
