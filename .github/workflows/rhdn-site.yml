@@ -1,0 +1,115 @@
+# romhacking.net после архива 01.08.2024 (задача 254 закрытого 13Z0/13Z0) — на бесплатных раннерах этого публичного
+# репозитория (aZ, 12.12.2026, 19:02: «ну есть же бесплатные ранеры на гитхабе? их юзай»): код — из закрытого 13Z0/13Z0
+# (tools/testroms/rhdn_site.py), страницы и файлы — в закрытый выпуск, в публичном журнале — только счётчики
+name: romhacking.net — обход после архива
+
+on:
+  workflow_dispatch:
+    inputs:
+      link:
+        description: "Звено: 1 — с начала, дальше — по состоянию в выпуске rhdn-site"
+        type: number
+        default: 1
+      until:
+        description: "Минут обхода в звене"
+        type: number
+        default: 300
+      pause:
+        description: "Секунд между запросами (одно соединение)"
+        default: "2"
+      chain:
+        description: "Запустить следующее звено, пока обход не кончился"
+        type: boolean
+        default: true
+      browser:
+        description: "Отпечаток curl-impersonate для страниц за проверкой Cloudflare (curl_<браузер> выпуска)"
+        default: chrome154
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: rhdn-site
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+
+jobs:
+  crawl:
+    name: romhacking.net — звено ${{ inputs.link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    defaults:
+      run:
+        working-directory: code
+    steps:
+      - name: Код — закрытый 13Z0/13Z0
+        working-directory: .
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: git clone -q --no-tags --shallow-since='2026-10-28 21:34 +0100' "https://x-access-token:$T@github.com/13Z0/13Z0.git" code
+      - name: curl-impersonate — страницы за проверкой Cloudflare
+        run: |
+          echo "SITE_IMPERSONATE=$(sh tools/env/curl_impersonate.sh "$RUNNER_TEMP/curl-impersonate" '${{ inputs.browser }}')" \
+            >> "$GITHUB_ENV"
+          echo "адрес раннера: $(curl -fsS https://api.ipify.org || echo ?)"
+      - name: Браузер для проверки Cloudflare (JavaScript)
+        # как в site-probe.yml: Chrome образа раннера через patchright, окно на Xvfb (aZ, 08.12.2026, 19:59: «давай так»)
+        run: |
+          [ "$(uname -s)" = Linux ] || { echo "$(uname -s): без браузера"; exit 0; }
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install -q patchright==1.64.4
+          echo "SITE_BROWSER_DEBUG=$RUNNER_TEMP/debug" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/pw/bin" >> "$GITHUB_PATH"
+          echo "SITE_BROWSER=1" >> "$GITHUB_ENV"
+          command -v google-chrome || "$RUNNER_TEMP/pw/bin/python" -m patchright install --with-deps chromium
+          command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+          google-chrome --version || true
+          "$RUNNER_TEMP/pw/bin/python" -I tools/testroms/cf_browser.py --selftest
+      - name: Обход
+        id: crawl
+        env:
+          LINK: ${{ inputs.link }}
+          UNTIL: ${{ inputs.until }}
+          PAUSE: ${{ inputs.pause }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/testroms/rhdn_site.py --selftest
+          W="$RUNNER_TEMP/w"
+          mkdir -p "$W"
+          gh release view rhdn-site -R 13Z0/testroms > /dev/null 2>&1 || gh release create rhdn-site -R 13Z0/testroms \
+            --title "romhacking.net — после архива 01.08.2024" \
+            --notes "Задача 254: страницы записей всех разделов и систем romhacking.net и файлы новых и изменённых записей (rhdn-site.yml, tools/testroms/rhdn_site.py); STATE-rhdn.tsv.gz — состояние обхода, rhdn-site-<звено>-NN.zip — страницы и файлы звена."
+          [ "$LINK" = 1 ] || { gh release download rhdn-site -R 13Z0/testroms -p STATE-rhdn.tsv.gz -D "$W" \
+            && gunzip "$W/STATE-rhdn.tsv.gz"; }
+          rc=0
+          screen=()
+          [ -z "${SITE_BROWSER:-}" ] || screen=(xvfb-run -a -s "-screen 0 1280x800x24")
+          "${screen[@]}" python3 -I tools/testroms/rhdn_site.py crawl --db tools/testroms/rhdn-archive-ids.tsv.gz \
+            --state "$W/STATE-rhdn.tsv" --out "$W/out" --until $((UNTIL * 60)) --pause "$PAUSE" | tee "$W/crawl.log" || rc=$?
+          tail -n 20 "$W/crawl.log" >> "$GITHUB_STEP_SUMMARY"
+          gzip -c "$W/STATE-rhdn.tsv" > "$W/STATE-rhdn.tsv.gz"
+          python3 -I tools/testroms/rhdn_site.py pack "$W/out" "$W/rhdn-site-$(printf %02d "$LINK")" > "$W/parts.txt"
+          while read -r z; do gh release upload rhdn-site -R 13Z0/testroms "$z" --clobber; done < "$W/parts.txt"
+          gh release upload rhdn-site -R 13Z0/testroms "$W/STATE-rhdn.tsv.gz" --clobber
+          [ "$(tail -n 1 "$W/crawl.log")" != MORE ] || echo "more=1" >> "$GITHUB_OUTPUT"
+          [ "$rc" = 0 ] || { echo "сайт отказал или перестал отвечать (код $rc) — цепочка стоит, решает aZ"; exit "$rc"; }
+      - name: Следующее звено
+        if: steps.crawl.outputs.more == '1' && inputs.chain
+        env:
+          DISPATCH: ${{ github.token }}
+          LINK: ${{ inputs.link }}
+        run: |
+          GH_TOKEN=$DISPATCH gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rhdn-site.yml/dispatches" \
+            -f ref="$GITHUB_REF_NAME" -f "inputs[link]=$((LINK + 1))" -f "inputs[until]=${{ inputs.until }}" \
+            -f "inputs[pause]=${{ inputs.pause }}" -f "inputs[browser]=${{ inputs.browser }}"
+      - name: Проверка звена — Claude через API
+        if: always()
+        env:
+          SYNC: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          GH_TOKEN=$SYNC gh api "repos/13Z0/13Z0/actions/workflows/claude-api.yml/dispatches" -f ref=master \
+            -f "inputs[task]=tools/api/tasks/rhdn-site-check.md" -f "inputs[work]=api-check" -f "inputs[direct]=true" \
+            || echo "проверка звена через API не запустилась"
