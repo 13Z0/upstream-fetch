@@ -85,15 +85,24 @@ jobs:
           [ "$LINK" = 1 ] || { gh release download rhdn-site -R 13Z0/testroms -p STATE-rhdn.tsv.gz -D "$W" \
             && gunzip "$W/STATE-rhdn.tsv.gz"; }
           rc=0
+          n=$(printf %02d "$LINK")
+          # каждые 10 минут — части ZIP, потом состояние (aZ, 13.12.2026, 04:28: «прогресс почаще записывай чтобы не потерялся»)
+          ck() {
+            python3 -I tools/testroms/rhdn_site.py checkpoint "$W/out" "$W/STATE-rhdn.tsv" "$W/ck" "rhdn-site-$n-$1" > /dev/null || return 0
+            for z in "$W"/ck/*.zip; do [ -e "$z" ] || continue; gh release upload rhdn-site -R 13Z0/testroms "$z" --clobber && rm -f "$z" || return 0; done
+            [ ! -e "$W/ck/STATE-rhdn.tsv.gz" ] || gh release upload rhdn-site -R 13Z0/testroms "$W/ck/STATE-rhdn.tsv.gz" --clobber || true
+          }
+          ( while :; do for i in $(seq 60); do [ ! -e "$W/stop" ] || exit 0; sleep 10; done; ck "c$(date -u +%H%M%S)"; done ) > /dev/null 2>&1 &
+          saver=$!
           screen=()
           [ -z "${SITE_BROWSER:-}" ] || screen=(xvfb-run -a -s "-screen 0 1280x800x24")
           "${screen[@]}" python3 -I tools/testroms/rhdn_site.py crawl --db tools/testroms/rhdn-archive-ids.tsv.gz \
             --state "$W/STATE-rhdn.tsv" --out "$W/out" --until $((UNTIL * 60)) --pause "$PAUSE" | tee "$W/crawl.log" || rc=$?
           tail -n 20 "$W/crawl.log" >> "$GITHUB_STEP_SUMMARY"
-          gzip -c "$W/STATE-rhdn.tsv" > "$W/STATE-rhdn.tsv.gz"
-          python3 -I tools/testroms/rhdn_site.py pack "$W/out" "$W/rhdn-site-$(printf %02d "$LINK")" > "$W/parts.txt"
-          while read -r z; do gh release upload rhdn-site -R 13Z0/testroms "$z" --clobber; done < "$W/parts.txt"
-          gh release upload rhdn-site -R 13Z0/testroms "$W/STATE-rhdn.tsv.gz" --clobber
+          touch "$W/stop"
+          wait "$saver" || true
+          ck end
+          ! ls "$W"/ck/*.zip > /dev/null 2>&1 || { echo "не все части ZIP залиты"; exit 1; }
           [ "$(tail -n 1 "$W/crawl.log")" != MORE ] || echo "more=1" >> "$GITHUB_OUTPUT"
           [ "$rc" = 0 ] || { echo "сайт отказал или перестал отвечать (код $rc) — цепочка стоит, решает aZ"; exit "$rc"; }
       - name: Следующее звено
