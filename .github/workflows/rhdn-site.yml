@@ -87,10 +87,11 @@ jobs:
           rc=0
           n=$(printf %02d "$LINK")
           # каждые 10 минут — части ZIP, потом состояние (aZ, 13.12.2026, 04:28: «прогресс почаще записывай чтобы не потерялся»)
+          up() { for i in 1 2 3 4 5; do gh release upload rhdn-site -R 13Z0/testroms "$1" --clobber && return 0; sleep 30; done; return 1; }
           ck() {
             python3 -I tools/testroms/rhdn_site.py checkpoint "$W/out" "$W/STATE-rhdn.tsv" "$W/ck" "rhdn-site-$n-$1" > /dev/null || return 0
-            for z in "$W"/ck/*.zip; do [ -e "$z" ] || continue; gh release upload rhdn-site -R 13Z0/testroms "$z" --clobber && rm -f "$z" || return 0; done
-            [ ! -e "$W/ck/STATE-rhdn.tsv.gz" ] || gh release upload rhdn-site -R 13Z0/testroms "$W/ck/STATE-rhdn.tsv.gz" --clobber || true
+            for z in "$W"/ck/*.zip; do [ -e "$z" ] || continue; up "$z" && rm -f "$z" || return 0; done
+            [ ! -e "$W/ck/STATE-rhdn.tsv.gz" ] || up "$W/ck/STATE-rhdn.tsv.gz" || true
           }
           ( while :; do for i in $(seq 60); do [ ! -e "$W/stop" ] || exit 0; sleep 10; done; ck "c$(date -u +%H%M%S)"; done ) > /dev/null 2>&1 &
           saver=$!
