@@ -1,0 +1,130 @@
+# One script of the private 13Z0/13Z0 on a standard runner of this public repository - for a count over an open data
+# set that is too big for a chat: the script fetches the data into the runner's work folder (WORK), its report - text -
+# goes to OUT, and from there to the private 13Z0/runs, script-free/<day>-<run>/. Nothing of the data leaves the runner
+# but what the script counts. The script runs without the token.
+#
+# This log is public, so it carries totals only: the script's exit code, its seconds, the files and lines of the
+# report; the script's path and the branch are read from the event and masked, the commit is fetched by git itself,
+# quietly - all as in host-tests.yml, where the reasons are written down.
+#
+# Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
+#   gh api repos/13Z0/upstream-fetch/actions/workflows/script.yml/dispatches -f ref=master -f 'inputs[script]=tools/<folder>/<name>.sh' -f 'inputs[branch]=master'
+name: Script
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "The script: a path in 13Z0/13Z0, tools/... .sh"
+        required: true
+      branch:
+        description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
+        required: false
+        default: master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  script:
+    name: Script
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Inputs and SYNC_TOKEN
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          script=$(jq -r '.inputs.script // ""' "$GITHUB_EVENT_PATH")
+          branch=$(jq -r '.inputs.branch // "master"' "$GITHUB_EVENT_PATH")
+          case "$script" in
+            *..* | *[!A-Za-z0-9._/-]*) echo "::error::script - tools/... .sh"; exit 1 ;;
+            tools/*.sh) ;;
+            *) echo "::error::script - tools/... .sh"; exit 1 ;;
+          esac
+          case "$branch" in
+            '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
+          esac
+          if [ -z "$T" ]; then
+            echo "::error::no SYNC_TOKEN secret"
+            exit 1
+          fi
+          echo "::add-mask::$script"
+          [ "$branch" = master ] || echo "::add-mask::$branch"
+          if ! sha=$(GH_TOKEN="$T" gh api "repos/13Z0/13Z0/git/ref/heads/$branch" --jq .object.sha 2> /dev/null); then
+            echo "::error::13Z0/13Z0 has no such branch"
+            exit 1
+          fi
+          {
+            echo "HT_SCRIPT=$script"
+            echo "HT_BRANCH=$branch"
+            echo "HT_SHA=$sha"
+            echo "HT_DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
+          } >> "$GITHUB_ENV"
+          echo "commit $sha"
+
+      - name: Scripts - 13Z0/13Z0
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          git init -q code
+          git -C code fetch -q --no-tags --depth 1 "https://x-access-token:$T@github.com/13Z0/13Z0.git" "$HT_SHA"
+          git -C code checkout -q FETCH_HEAD
+          [ -f "code/$HT_SCRIPT" ] || { echo "::error::that commit has no such script"; exit 1; }
+
+      - name: The script
+        run: |
+          export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out"
+          mkdir -p "$WORK" "$OUT"
+          code=0 t0=$SECONDS
+          sh "code/$HT_SCRIPT" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "script: $HT_SCRIPT, branch: $HT_BRANCH, commit: ${HT_SHA:0:9}"
+            echo "exit: $code, seconds: $((SECONDS - t0)), $(uname -m), $(nproc) CPUs"
+          } > "$OUT/env.txt"
+          tail -n 400 "$RUNNER_TEMP/run.log" > "$OUT/run-tail.log"
+          echo "exit $code, seconds $((SECONDS - t0)); the report: files $(find "$OUT" -type f | wc -l), lines $(find "$OUT" -type f -exec cat {} + | wc -l)"
+          exit "$code"
+
+      # text only and small, as in host-tests.yml: a file with a NUL byte or over 4 MB stops the commit
+      - name: Report - 13Z0/runs
+        if: always() && env.HT_SHA != ''
+        env:
+          T: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          src=$RUNNER_TEMP/out
+          [ -e "$src/env.txt" ] || { echo "no report"; exit 0; }
+          bin=$(find "$src" -type f \( -size +4M -o -exec grep -qaP '\x00' {} \; \) -print)
+          if [ -n "$bin" ]; then
+            echo "::error::the report holds what may not leave the runner: $(echo "$bin" | wc -l) files"
+            exit 1
+          fi
+          if ! git clone -q --depth 1 "https://x-access-token:$T@github.com/13Z0/runs.git" "$RUNNER_TEMP/runs" 2> /dev/null; then
+            echo "::error::the token of this repository does not reach the private 13Z0/runs: the report stays on the runner"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/runs"
+          dest=script-free/$HT_DAY-$GITHUB_RUN_ID
+          for _ in 1 2 3 4 5 6 7 8; do
+            mkdir -p "$(dirname "$dest")"
+            rm -rf "$dest"
+            cp -R "$src" "$dest"
+            git add -A "$dest"
+            printf '%s\n\n%s\n' "Script: run $GITHUB_RUN_ID" \
+              "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/msg"
+            git -c user.name=Actions -c user.email=github@13z0.com commit -q -F "$RUNNER_TEMP/msg"
+            if git push -q origin HEAD:master 2> /dev/null; then
+              echo "report: 13Z0/runs, $dest"
+              exit 0
+            fi
+            sleep $((3 + RANDOM % 18))
+            git fetch -q origin master
+            git reset -q --hard FETCH_HEAD
+          done
+          echo "::error::the push to 13Z0/runs did not go through eight times"
+          exit 1
