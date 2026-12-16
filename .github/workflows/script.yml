@@ -9,6 +9,7 @@
 #
 # Triggers: workflow_dispatch only, as everywhere in this repository. From a chat:
 #   gh api repos/13Z0/upstream-fetch/actions/workflows/script.yml/dispatches -f ref=master -f 'inputs[script]=tools/<folder>/<name>.sh' -f 'inputs[branch]=master'
+# A count too long for one runner goes in parts, a run each: part = <i>/<n>, the script finds it in PART.
 name: Script
 
 on:
@@ -21,6 +22,10 @@ on:
         description: "The branch of 13Z0/13Z0: master, or wip/<task> before it is merged"
         required: false
         default: master
+      part:
+        description: "The part, <i>/<n>, for a script that works in parts"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -46,6 +51,11 @@ jobs:
             tools/*.sh) ;;
             *) echo "::error::script - tools/... .sh"; exit 1 ;;
           esac
+          part=$(jq -r '.inputs.part // ""' "$GITHUB_EVENT_PATH")
+          case "$part" in
+            '' | [0-9]*/[0-9]*) case "$part" in *[!0-9/]*) echo "::error::part - <i>/<n>"; exit 1 ;; esac ;;
+            *) echo "::error::part - <i>/<n>"; exit 1 ;;
+          esac
           case "$branch" in
             '' | -* | /* | *..* | *[!A-Za-z0-9._/-]*) echo "::error::branch - master or wip/<task>"; exit 1 ;;
           esac
@@ -62,6 +72,7 @@ jobs:
           {
             echo "HT_SCRIPT=$script"
             echo "HT_BRANCH=$branch"
+            echo "HT_PART=$part"
             echo "HT_SHA=$sha"
             echo "HT_DAY=$(TZ=Europe/Prague date +%Y-%m-%d)"
           } >> "$GITHUB_ENV"
@@ -79,12 +90,13 @@ jobs:
       - name: The script
         run: |
           export WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out"
+          [ -z "$HT_PART" ] || export PART="$HT_PART"
           mkdir -p "$WORK" "$OUT"
           code=0 t0=$SECONDS
           sh "code/$HT_SCRIPT" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
           {
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "script: $HT_SCRIPT, branch: $HT_BRANCH, commit: ${HT_SHA:0:9}"
+            echo "script: $HT_SCRIPT, branch: $HT_BRANCH, commit: ${HT_SHA:0:9}${HT_PART:+, part $HT_PART}"
             echo "exit: $code, seconds: $((SECONDS - t0)), $(uname -m), $(nproc) CPUs"
           } > "$OUT/env.txt"
           tail -n 400 "$RUNNER_TEMP/run.log" > "$OUT/run-tail.log"
